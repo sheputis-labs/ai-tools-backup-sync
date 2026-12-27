@@ -95,7 +95,9 @@ A push checks against macOS, Linux, and Windows each time, and against each know
 
 Detection uses three sources: `gitleaks`, key names such as `token` and `authorization`, and MCP `env` and `headers` values. A detected secret becomes `${aisync:secret:NAME}`. The live value goes to the operating system keychain through `keyring`, or to a file with mode 0600 when no keychain exists. On native Windows, the fallback uses a file with an access list for the user only.
 
-The last synced state is a fourth source. It tells which places held a placeholder, so a short or plain value stays secret there. The tool compares each line of a text with the lines of the last sync, in the form that this machine has. An equal line gets its old form back. In a changed line, the tool replaces each known value of 4 characters or more, but only as a complete word. A shorter value stays plain in such a line, because it is part of too many other words. The plan of the push then names that place.
+The last synced state is a fourth source. It tells which places held a placeholder, so a short or plain value stays secret there. The tool compares each line of a text with the lines of the last sync, in the form that this machine has. An equal line gets its old form back. In a changed line, the tool replaces each known value of 4 characters or more, but only as a complete word. A shorter value stays plain in such a line, because it is part of too many other words. The plan of the push then names that place. The same rule applies to each text in a setting.
+
+A machine can have two repositories, so each engine also reads the last synced state of the other one. An item can move from one to the other. Then the first push notes its portable text in `moved.json`, and the push of the other repository removes this note.
 
 A new value keeps the name of its place, so this place does not change on the other machines. If the old value is still in use, the old value gets the next free name. Each other machine then asks once for the value with the new name.
 
@@ -121,7 +123,7 @@ Sign-in tokens never enter the vault. Claude Code and Codex renew them, so an ol
 
 ### 8. Three-way merge
 
-Each machine keeps the last synced version as the base, in `~/.local/state/aisync` (or `%LOCALAPPDATA%\aisync`). JSON and TOML merge by key. Known lists, for example permission rules, merge as sets. Other lists are one value. Text merges by line with `git merge-file`.
+Each machine keeps the last synced version as the base, in `~/.local/state/aisync` (or `%LOCALAPPDATA%\aisync`). JSON and TOML merge by key. A table that is one item, for example a theme or an MCP server, makes no sense in parts. So if one side deleted it and the other side changed it, the complete table is one conflict. Known lists, for example permission rules, merge as sets. Other lists are one value. Text merges by line with `git merge-file`.
 
 A conflict never puts conflict markers in a live file. The live file stays as it is until the user picks local, remote, or an edited result. A pull with one conflict still applies the other items.
 

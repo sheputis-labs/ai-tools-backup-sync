@@ -8,15 +8,19 @@ The system SHALL scan each item for secrets before it writes to the repository o
 - **THEN** each place in the repository keeps the name of its own secret
 
 #### Scenario: Short value in a text that changed
-- **WHEN** the last synced text holds a placeholder, its value on this machine has 4 to 7 characters, and its line moves, changes, or goes to another file
+- **WHEN** the last synced text of one of the two repositories holds a placeholder, its value on this machine has 4 to 7 characters, and its line moves, changes, or goes to another file
 - **THEN** the repository gets the placeholder and not the value
+
+#### Scenario: Short value in a setting
+- **WHEN** a hook, a theme, or a list holds a short secret, and the user changes another entry
+- **THEN** the repository keeps the placeholder
 
 #### Scenario: Plain text in the place of a secret
 - **WHEN** a place in the repository holds a placeholder, and a push sends plain text for it
 - **THEN** the plan names the place and the secret, and without a terminal the item stays on the machine
 
 #### Scenario: Secret that is a number
-- **WHEN** a secret is a JSON or TOML number
+- **WHEN** a value with a clear secret name, such as `password`, is a JSON or TOML number
 - **THEN** the finding has severity `block` and tells the user to write the value in quotes
 
 #### Scenario: Token in an MCP server
@@ -39,8 +43,12 @@ The system SHALL replace each secret with a named placeholder. It SHALL keep the
 - **THEN** the next push updates the local value and the placeholder stays the same
 
 #### Scenario: Changed secret with its old value at another place
-- **WHEN** the user replaces a token at one place, and the old value is still at another place
+- **WHEN** the user replaces a token at the place that gave the name, and the old value is still at another place, also in the other repository
 - **THEN** the new value keeps the name, the old value gets a free name, and the machine stores both values
+
+#### Scenario: New name for a secret
+- **WHEN** a machine needs a name for a new secret, and the repository uses this name for another secret
+- **THEN** the machine takes the next free name
 
 #### Scenario: Stored value that is no secret
 - **WHEN** a stored value is also the name of a file, so that the last check of a push stops

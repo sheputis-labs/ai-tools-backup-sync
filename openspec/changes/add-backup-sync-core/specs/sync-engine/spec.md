@@ -32,6 +32,10 @@ The system MUST NOT write conflict markers to a live file. A conflicting item SH
 - **WHEN** two machines set `model` to different values
 - **THEN** the pull reports a conflict, keeps the local value, and applies the other items
 
+#### Scenario: Deleted on one machine and changed on another
+- **WHEN** one machine deletes a theme or an MCP server, and another machine changes one key in it
+- **THEN** the complete theme or server is one conflict, and no version with only the changed key exists
+
 ### Requirement: First sync with local content
 If no last synced version exists and the machine has its own configuration, the system SHALL show each difference and ask. It MUST NOT overwrite local content without an answer.
 
@@ -56,7 +60,7 @@ The system SHALL spread a deletion only if the last synced version holds the ite
 
 #### Scenario: Two names that differ in case
 - **WHEN** the repository holds `rules/Style.md` and `rules/style.md`, and a Mac pulls
-- **THEN** the pull writes one of them, names the other one, and no push deletes it
+- **THEN** the pull writes one of them and names the other one, and no push from this Mac deletes or replaces one of the two
 
 ### Requirement: Approval for executable content
 A pull or restore SHALL show each new or changed executable item and SHALL ask for approval before it writes the item. Executable items SHALL include hooks, status line commands, MCP server commands, command helpers, plugin sources, Herdr mods and commands, scripts in skills, and changes to permission rules. The question SHALL show the complete change with the values of the path variables. A change that removes a permission rule, a hook, or another limit SHALL need approval each time.

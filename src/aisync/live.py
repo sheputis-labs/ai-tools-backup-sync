@@ -17,7 +17,7 @@ from . import extensions
 from .analysis import Report
 from .before import Before
 from .content import files_of, value_of
-from .documents import DocumentError, load, parse
+from .documents import DocumentError, load, parse, strings
 from .findings import Severity
 from .herdr import UNCHANGED, app_key_changes
 from .inventory import collect, locate
@@ -33,7 +33,6 @@ from .secrets import (
     capture_item,
     capture_piece,
     needed,
-    same_names,
 )
 from .shipped import Shipped, apply_difference
 from .sides import IN_PRIVATE, Side
@@ -151,20 +150,23 @@ def capture(
     return local
 
 
-def keep_names(
-    state: State, base: State, known: Mapping[str, str], earlier: Mapping[str, str]
-) -> None:
-    """A place that did not change keeps its secrets from the last sync."""
-    for file, data in state.data.items():
-        if file in base.data:
-            state.data[file] = same_names(data, base.data[file], known)
-    texts = {file: blob.text or "" for file, blob in base.files.items()}
-    lines = Lines(known, earlier)
+def keep_names(state: State, base: State, known: Mapping[str, str], other: State) -> None:
+    """A place that did not change keeps its secrets from the last sync. An item can come from
+    the `other` repository, so the last sync of that one counts too."""
+    lines, texts = Lines(known), {}
+    for side in (other, base):
+        texts |= {file: blob.text or "" for file, blob in side.files.items()}
+        for data in side.data.values():
+            for _, text in strings(data):
+                lines.add(text, whole=False)
     held = [file for file, text in texts.items() if needed(text)]
     for file in held:
         lines.add(texts[file])
+    for file, data in state.data.items():
+        if data != base.data.get(file):
+            state.data[file] = lines.table(data, _joined(base.data.get(file), other.data.get(file)))
     # A new file can be an old one with another name.
-    gone = "\n".join(texts[file] for file in held if file not in state.files)
+    gone = "\n".join(texts[f] for f in held if f in base.files and f not in state.files)
     # A new file can also be the copy of a file with changes, so the new files come last.
     for file in sorted(state.files, key=lambda f: (f not in texts, f)):
         blob = state.files[file]
@@ -172,6 +174,14 @@ def keep_names(
             text = lines.keep(blob.text, texts.get(file, gone))
             state.files[file] = replace(blob, content=text.encode())
             lines.add(text)
+
+
+def _joined(first: Any, second: Any) -> Any:
+    """Two tables as one. The first one wins."""
+    if not (isinstance(first, Mapping) and isinstance(second, Mapping)):
+        return second if first is None else first
+    names = dict.fromkeys([*first, *second])
+    return {name: _joined(first.get(name), second.get(name)) for name in names}
 
 
 def _for_us(choice: Any, machine: Machine, store: Store) -> bool:

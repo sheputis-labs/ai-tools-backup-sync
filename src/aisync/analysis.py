@@ -22,7 +22,7 @@ from .machine import Machine
 from .markers import collect_markers, marker_pattern
 from .model import Item, SyncClass
 from .programs import find
-from .secrets import Placeholders, Scan, Scanner, Secret, gitleaks, masked, scan_items
+from .secrets import Other, Placeholders, Scan, Scanner, Secret, gitleaks, masked, scan_items
 from .shell import commands_of
 from .state import Blob, State, is_data, kind_of
 from .store import Decision, Profile, Store, fingerprint
@@ -61,12 +61,15 @@ def analyze(
     mine: Callable[[Item], bool] = lambda item: item.cls is SyncClass.SYNC and not item.private,
     portable: bool = True,
     base: State | None = None,
+    theirs: Callable[[Item], bool] = lambda item: False,
+    other: Other | None = None,
 ) -> Report:
     """`known` holds the stored secrets of this machine. `scan` replaces gitleaks in tests.
     `base` is the last synced state.
 
     `mine` selects the items of one repository. Items of the private repository belong to one
-    account or machine, so without `portable` only secrets and broken files count.
+    account or machine, so without `portable` only secrets and broken files count. `theirs`
+    selects the items of the other repository of this machine.
     """
     targets, which = tuple(targets), which or machine.which
     variables = Variables.of(machine, {k: v for k, v in store.variables().items() if v})
@@ -75,6 +78,7 @@ def analyze(
     report, names, found = Report(pattern=pattern, kinds=kinds), [], []
     needs: dict[str, list[Item]] = {}
     groups: list[tuple[Item, list[Piece]]] = []
+    other = other or Other()
     items = [i for group in collect(machine).values() for i in store.apply(group or [])]
     servers = {checks.server_id(i.key[1]): i for i in items if i.key[:1] == ("mcpServers",)}
     for item in items:
@@ -86,6 +90,8 @@ def analyze(
             report.undecided.append(item)
         elif item.cls in (SyncClass.ACCOUNT, SyncClass.MACHINE):
             report.local_only.append(item)
+        if not item.error and not mine(item) and theirs(item):
+            other.groups.append((item, list(pieces(machine, item))))
         if item.error or not mine(item):
             continue
         if not item.key and is_data(item.file) and (error := _broken(machine, item)):
@@ -125,7 +131,7 @@ def analyze(
     def accepted(item: Item, value: str) -> bool:
         return store.accepts(Decision(item.file, item.key, "secret", fingerprint(value)))
 
-    result = scan_items(groups, variables, Placeholders(known or {}), accepted, scan, base)
+    result = scan_items(groups, variables, Placeholders(known or {}), accepted, scan, base, other)
     report.secrets, report.scan_error = result.secrets, result.error
     report.earlier = result.earlier
     found += _secrets(result, known or {})

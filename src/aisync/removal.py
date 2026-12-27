@@ -26,7 +26,7 @@ STATE = (
     *("machine.toml", "synced.json", "synced-private.json", "approved.json", "copies.json"),
     *("marketplaces.json", WANTED, NEW_VAULT, "secret-names.json", "secret-values.json", "lock"),
     *("pending.json", "snapshots", "portable", "private", "portable.new", "private.new"),
-    *("incoming", "before"),
+    *("incoming", "before", "moved.json"),
 )
 _PLUGIN = re.compile(r"[A-Za-z0-9][\w.-]*@[A-Za-z0-9][\w.-]*")
 _MARKET = re.compile(r"[A-Za-z0-9][\w.-]*")

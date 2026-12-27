@@ -781,3 +781,77 @@ def test_the_messages_for_an_item_that_becomes_portable(one, hub):
     assert "- claude/rules/client.md" in one.text
     assert "rules/client.md" in listing(portable).decode()
     assert "rules/client.md" not in listing(private).decode()
+
+
+# A secret in the items of two repositories.
+
+
+def commit_files(folder: Path) -> str:
+    command = ["git", "-C", str(folder), "grep", "-h", "", "main"]
+    return subprocess.run(command, capture_output=True, check=True).stdout.decode()
+
+
+def server(machine, token: str) -> None:
+    data = {"mcpServers": {"db": {"command": "x", "env": {"TOKEN": token}}}}
+    machine.write(".claude.json", data)
+    choose(machine, "claude/.claude.json > mcpServers > db", SyncClass.SYNC)
+
+
+def to_private(machine, place: str) -> None:
+    choose(machine, place, SyncClass.ACCOUNT)
+    machine.role("personal")
+    machine.opt_in(place, "personal")
+
+
+@pytest.mark.parametrize("answer", ["y", "n"])
+def test_a_short_value_in_an_item_that_changes_the_repository(one, two, hub, answer):
+    server(one, "long-tok-1")
+    one.write(".claude/rules/client.md", "Use long-tok-1 here.\n")
+    one.side().push(yes=True)
+    two.answers = {"hidden": "zq7xk"}
+    two.side().pull()
+    assert (two.home / ".claude/rules/client.md").read_text() == "Use zq7xk here.\n"
+    two.init("private")
+    to_private(two, "claude/rules/client.md")
+    two.answers = {"Delete the copy": answer}
+    two.side().push()
+    two.write(".claude/rules/client.md", "Use zq7xk here, please.\n")
+    two.side(True).push(yes=True)
+    portable, private = (hub.path(f"me/ai-tools-config{end}") for end in ("", "-private"))
+    assert "Use ${aisync:secret:DB_TOKEN} here, please." in commit_files(private)
+    assert b"zq7xk" not in history(private) and b"zq7xk" not in history(portable)
+    assert not (Store.open(two.machine).folder / "moved.json").exists()
+
+
+@pytest.mark.parametrize("old", ["long-tok-1", "zq7xk"])
+def test_an_old_value_in_the_other_repository(one, two, hub, old):
+    server(one, "long-tok-1")
+    one.write(".claude/rules/client.md", "Use long-tok-1 here.\n")
+    one.side().push(yes=True)
+    two.answers = {"hidden": old}
+    two.side().pull()
+    two.init("private")
+    to_private(two, "claude/rules/client.md")
+    two.side().push()
+    two.side(True).push(yes=True)
+    server(two, "long-tok-9")
+    two.write(".claude/CLAUDE.md", "changed\n")
+    two.side().push(yes=True)
+    two.side(True).push(yes=True)
+    private = hub.path("me/ai-tools-config-private")
+    assert "Use ${aisync:secret:DB_TOKEN_2} here." in commit_files(private)
+    assert old.encode() not in history(private)
+    stored = SecretStore(Store.open(two.machine).folder).all()
+    assert (stored["DB_TOKEN"], stored["DB_TOKEN_2"]) == ("long-tok-9", old)
+
+
+def test_a_secret_of_a_private_item_in_a_portable_text(one, hub):
+    one.init("private")
+    data = {"mcpServers": {"db": {"command": "x", "env": {"TOKEN": "long-tok-1"}}}}
+    one.write(".claude.json", data)
+    to_private(one, "claude/.claude.json > mcpServers > db")
+    one.write(".claude/rules/client.md", "Use long-tok-1 here.\n")
+    one.side().push(yes=True)
+    portable = hub.path("me/ai-tools-config")
+    assert "Use ${aisync:secret:DB_TOKEN} here." in commit_files(portable)
+    assert b"long-tok-1" not in history(portable)

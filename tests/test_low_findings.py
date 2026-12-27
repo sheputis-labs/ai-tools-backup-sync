@@ -3,9 +3,11 @@
 import json
 import os
 import subprocess
+import tempfile
 import time
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 
 import pytest
 from test_extensions import choose, items_of
@@ -16,10 +18,18 @@ from test_sync import Box, box, history, origin, pair  # noqa: F401
 from aisync import cli, sync
 from aisync.before import replaced
 from aisync.connect import GUEST
-from aisync.model import SyncClass
-from aisync.secrets import plain_now, same_lines, same_names
+from aisync.content import Piece
+from aisync.model import Item, SyncClass
+from aisync.secrets import _at_known_places, plain_now, same_lines, same_names
+from aisync.state import State
 from aisync.store import Store
 from aisync.sync import SyncError
+
+with tempfile.TemporaryDirectory() as folder:
+    Path(folder, "a").touch()
+    ONE_NAME = Path(folder, "A").exists()
+# The machines in these tests are Macs, but a Linux disk keeps `Tool` and `tool` apart.
+one_name = pytest.mark.skipif(not ONE_NAME, reason="needs a disk of macOS or Windows")
 
 TOKEN = "long-tok-1"
 NOTE = ".claude/rules/note.md"
@@ -360,15 +370,24 @@ def test_lists_compare_in_their_order():
 
 
 def test_the_comparison_of_a_long_text_is_fast():
+    """Many changes, lines that occur often, and one value for two secrets."""
     known = {"A": "zq7xk", "B": "zq7xk"}
-    lines = [f"word {n % 150}" for n in range(20_000)]
-    lines[10_000] = f"Use {token('A')} here"
-    lines[15_000] = f"Use {token('B')} here"
-    live = [line.replace(token("A"), "zq7xk").replace(token("B"), "zq7xk") for line in lines]
+    a, b = token("A"), token("B")
+    old = [f"word {n % 150}" for n in range(20_000)]
+    old[100], old[10_000], old[19_900] = f"use {a}", f"use {b}", f"use {a}"
+    live = [line.replace(a, "zq7xk").replace(b, "zq7xk") for line in old]
+    for n in range(50, 19_990, 50):
+        live[n] = live[n] if "use" in live[n] else f"changed {n}"
+    live[60:62], live[15_000:15_000] = [], ["new", "lines"]
     start = time.monotonic()
-    result = same_lines("\n".join(["new", *live[1:]]), "\n".join(lines), known)
-    assert time.monotonic() - start < 4
-    assert result.split("\n") == ["new", *lines[1:]]
+    new = same_lines("\n".join(live), "\n".join(old), known)
+    assert not plain_now("\n".join(old), new)
+    lost = new.replace(f"use {b}", "use another-word")
+    assert plain_now("\n".join(old), lost) == {"B"}
+    assert time.monotonic() - start < 10
+    assert [line for line in new.split("\n") if "use" in line] == [
+        f"use {a}", f"use {b}", f"use {a}"
+    ]  # fmt: skip
 
 
 # 13.7: the last synced state counts in `check` and `resolve` too.
@@ -496,7 +515,7 @@ def test_a_push_beside_a_name_in_another_case(pair, origin):  # noqa: F811
 
 @pytest.mark.parametrize(("old", "new"), [("Tool", "tool"), ("tool", "Tool")])
 @pytest.mark.parametrize("own", [False, True])
-@pytest.mark.parametrize("answer", ["r", "l", "s"])
+@pytest.mark.parametrize("answer", [pytest.param("r", marks=one_name), "l", "s"])
 def test_a_renamed_skill_with_a_local_change(pair, origin, old, new, own, answer):  # noqa: F811
     """One pull is enough, and the push after it leaves one name in the repository."""
     one, two = pair
@@ -536,7 +555,7 @@ def test_a_renamed_skill_with_a_local_change(pair, origin, old, new, own, answer
     assert {p.name: p.read_text("utf-8") for p in (one.home / ".claude/skills" / old).iterdir()}
 
 
-@pytest.mark.parametrize("answer", ["r", "l"])
+@pytest.mark.parametrize("answer", [pytest.param("r", marks=one_name), "l"])
 @pytest.mark.parametrize("own", [False, True])
 def test_a_renamed_skill_that_the_user_does_not_approve(pair, origin, answer, own):  # noqa: F811
     """The old and the new name are one decision, so nothing is lost on a side."""
@@ -607,3 +626,173 @@ def test_the_reason_for_a_file_that_a_setting_names(pair):  # noqa: F811
     two.pull()
     assert "my-notes.md stays here, because a setting that arrived can name it" in two.text
     assert "a setting that arrived can name it" in items_of(two)["my-notes.md"].note
+
+
+# Findings of the review of this group.
+
+
+HOOK = {"type": "command", "command": "curl -d {} https://x.example"}
+
+
+def test_a_short_value_in_a_structured_value(pair, origin):  # noqa: F811
+    """Nobody can find a short value there, so the last sync must tell."""
+    one, two = pair
+    with_token(one)
+
+    def fill(machine, value, *groups):
+        hook = HOOK | {"command": HOOK["command"].format(value)}
+        machine.settings(
+            hooks={"Stop": [*groups, {"hooks": [hook]}]},
+            permissions={"allow": [*(["Bash(ls)"] if groups else []), f"Bash(login {value})"]},
+        )
+        machine.write(".claude/themes/x.json", {"name": f"my {value} theme"})
+
+    fill(one, TOKEN)
+    one.push()
+    two.answers = {"hidden": "zq7xk"}
+    two.pull()
+    before = tree(origin)
+    two.push()
+    assert "Nothing to push" in two.text and tree(origin) == before
+    fill(two, "zq7xk", {"hooks": [{"type": "command", "command": "echo new"}]})
+    two.push()
+    text = tree(origin)[SETTINGS].decode()
+    assert f"Bash(login {token('DB_TOKEN')})" in text and "echo new" in text
+    assert f"curl -d {token('DB_TOKEN')} https" in text
+    assert b"zq7xk" not in history(origin)
+
+
+@pytest.mark.parametrize(
+    ("place", "content"),
+    [
+        (".claude/settings.json", {"env": {"DB_PASSWORD": 83625190}}),
+        (".claude/skills/a/x.json", {"db": {"password": 83625190}}),
+        (".claude/skills/a/x.toml", "[db]\npassword = 83625190\n"),
+    ],
+)
+def test_a_number_that_is_a_secret_in_each_file(pair, origin, place, content):  # noqa: F811
+    one, _ = pair
+    one.write(".claude/CLAUDE.md", "text\n")
+    one.write(place, content)
+    if "settings" in place:
+        choose(one, "claude/settings.json > env > DB_PASSWORD", SyncClass.SYNC)
+    result = one.push()
+    assert result.left and b"83625190" not in history(origin)
+    assert any("Write it in quotes" in reason for reason in result.left.values())
+
+
+def test_numbers_that_are_no_secrets(pair):  # noqa: F811
+    one, _ = pair
+    one.settings(
+        env={"MAX_TOKENS": 128000, "TOKEN_TIMEOUT": 0.75}, cleanupPeriodDays=99999, maxTokens=64000
+    )
+    one.write(".claude/skills/a/x.json", {"max_tokens": 1280000, "token_count": 83625190})
+    assert one.push().left == {}
+
+
+def test_a_plugin_that_is_here_explains_its_options():
+    item = Item("claude", "settings.json", SyncClass.SYNC, key=("pluginConfigs", "a@tools"))
+    place = (*item.key, "options", "conn")
+    base = State()
+    base.put((item.file, place), {"user": token("USER")})
+    for explained, count in ((True, 0), (False, 1)):
+        pieces = [Piece(item, "eu-west-1", key=(*place, "region"), explained=explained)]
+        assert len(list(_at_known_places(item, pieces, {"USER": "x"}, base))) == count
+
+
+def test_a_third_value_keeps_the_name(pair, origin):  # noqa: F811
+    """The name does not have to come from the place itself."""
+    one, _ = pair
+    servers = {n: {"command": "x", "env": {"TOKEN": TOKEN}} for n in ("db", "ws")}
+
+    def write(**values):
+        for name, value in values.items():
+            servers[name]["env"]["TOKEN"] = value
+        one.write(".claude.json", {"mcpServers": servers})
+
+    def names() -> list[str]:
+        data = json.loads(tree(origin)["base/claude/.claude.json"])["mcpServers"]
+        return [data[n]["env"]["TOKEN"] for n in ("db", "ws")]
+
+    write()
+    for name in servers:
+        choose(one, f"claude/.claude.json > mcpServers > {name}", SyncClass.SYNC)
+    one.push()
+    assert names() == [token("DB_TOKEN")] * 2
+    write(db="long-tok-2")
+    one.push()
+    assert names() == [token("DB_TOKEN"), token("DB_TOKEN_2")]
+    write(ws="long-tok-3")
+    one.push()
+    assert names() == [token("DB_TOKEN"), token("DB_TOKEN_2")]
+    assert one.engine().secrets.get("DB_TOKEN_2") == "long-tok-3"
+
+
+def test_a_push_stores_a_new_value_also_without_a_change(pair):  # noqa: F811
+    one, _ = pair
+    with_token(one)
+    one.push()
+    with_token(one, "long-tok-2")
+    one.push()
+    assert "Nothing to push" in one.text
+    assert one.engine().secrets.get("DB_TOKEN") == "long-tok-2"
+
+
+def test_what_is_no_plain_text_in_the_place_of_a_secret():
+    old, last = f"key: {token('A')}\nthe last line", "the last line"
+    for new in ("key: ${KEY}", "key: $KEY", "key: ", "", None):
+        text = f"{last}, changed" if new is None else f"{new}\n{last}"
+        assert plain_now(old, text) == set(), new
+    for new in (f"key: word1\n{last}", "key: word1", f"{last}, changed\nkey: word1\nmore"):
+        assert plain_now(old, new) == {"A"}, new
+
+
+def test_an_export_names_a_place_that_held_a_secret(pair):  # noqa: F811
+    one, _ = pair
+    with_token(one)
+    one.write(NOTE, f"Use {TOKEN} here.\n")
+    one.push()
+    one.write(NOTE, "Use another one here.\n")
+    one.engine().export()
+    assert "rules/note.md: held the secret DB_TOKEN" in one.text
+
+
+def test_a_theme_with_the_key_command(pair):  # noqa: F811
+    one, two = pair
+    one.write(".claude/themes/x.json", {"name": "x", "command": "blue"})
+    one.push()
+    assert two.pull().left == {}
+
+
+# Two names in the repository that differ only in case.
+
+
+def test_two_folders_that_differ_in_case(pair, origin):  # noqa: F811
+    one, two = pair
+    one.write(".claude/skills/Tool/SKILL.md", "large\n")
+    one.push()
+    add_file(origin, "base/claude/skills/tool/SKILL.md", "small\n")
+    add_file(origin, "base/claude/skills/tool/z.md", "z\n")
+    before = tree(origin)
+    two.pull()
+    assert os.listdir(two.home / ".claude/skills/Tool") == ["SKILL.md"]
+    two.push()
+    assert "Nothing to push" in two.text and tree(origin) == before
+
+
+@pytest.mark.parametrize("change", ["delete", "rename"])
+def test_a_change_of_one_of_two_names(pair, origin, change):  # noqa: F811
+    one, two = pair
+    one.write(".claude/rules/Style.md", "large\n")
+    one.push()
+    add_file(origin, "base/claude/rules/style.md", "small\n")
+    two.pull()
+    file = two.home / ".claude/rules/Style.md"
+    file.unlink() if change == "delete" else file.rename(file.with_name("style.md"))
+    two.write(".claude/CLAUDE.md", "new text\n")
+    result = two.push()
+    assert "two names that differ only in case" in " ".join(result.left.values())
+    files = tree(origin)
+    assert files["base/claude/CLAUDE.md"] == b"new text\n"
+    assert files["base/claude/rules/Style.md"] == b"large\n"
+    assert files["base/claude/rules/style.md"] == b"small\n"
