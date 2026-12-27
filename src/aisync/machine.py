@@ -21,10 +21,11 @@ class Machine:
     os: str
     home: Path
     env: Mapping[str, str] = field(default_factory=dict)
+    hostname: str = ""
 
     @classmethod
     def current(cls) -> "Machine":
-        return cls(current_os(), Path.home(), dict(os.environ))
+        return cls(current_os(), Path.home(), dict(os.environ), platform.node())
 
     def expand(self, text: str) -> Path:
         """Expand `~`, the home variables, and %APPDATA% without a shell."""

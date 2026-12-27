@@ -1,6 +1,6 @@
 ## Context
 
-`docs/config-inventory.md` lists what each tool stores and what was found on the first machine. `docs/options-analysis.md` compares the storage, engine, and language options. This design records the decisions.
+`docs/providers.md` lists what each tool stores. `docs/portability-cases.md` lists the problems found on the first machine. `docs/options-analysis.md` compares the storage, engine, and language options. This design records the decisions.
 
 Five facts shape the design:
 
@@ -50,7 +50,7 @@ Each adapter is a data file with paths, classes, and key-level rules, plus a sma
 
 ### 3. Path variables
 
-Built-in variables are `home`, `claude_home`, `herdr_home`, and `herdr_app_home`. The user adds others, for example `projects`. The text form is `${aisync:projects}`. The prefix prevents a clash with shell variables and template syntax. Capture replaces the longest matching path first. It resolves symlinks for the match, because `~/Projects` and `~/Documents/Projects` can be the same folder.
+Built-in variables are `home`, `claude_home`, `herdr_home`, and `herdr_app_home`. The user adds others, for example `projects`. The text form is `${aisync:projects}`. The prefix prevents a clash with shell variables and template syntax. Capture replaces the longest matching path first. It also matches the path with symlinks resolved, because `~/Projects` and `~/Documents/Projects` can be the same folder. That spelling gets the form `${aisync:projects:real}`, so each file returns with the same bytes. A Windows path with backslashes gets the form `${aisync:back:projects/x}`. The text `${aisync:` in a live file becomes `${aisync:escape}`.
 
 Render uses forward slashes on Windows, because Git Bash and the Claude Code status line accept them. A rule can select backslashes for one item.
 
@@ -222,6 +222,8 @@ aisync inventory            list the items and their classes, with no values
 aisync status               show local, remote, and conflicting changes
 aisync check [--target X]   run the analysis only
 aisync resolve              decide each open finding and store the rule
+aisync classify ITEM CLASS  set the class of one item
+aisync marker               add a term, for example a client name, that must not leave
 aisync push | pull          sync one way, with a plan before each write
 aisync diff [item]          show differences in portable form
 aisync undo [snapshot]      restore a snapshot

@@ -1,6 +1,7 @@
 """The inventory of all tools."""
 
 from collections.abc import Callable
+from pathlib import Path
 
 from . import claude, herdr
 from .machine import Machine
@@ -16,3 +17,18 @@ TOOLS: dict[str, tuple[str, Callable[[Machine], list[Item] | None]]] = {
 def collect(machine: Machine) -> dict[str, list[Item] | None]:
     """Items for each tool. None means that the tool is not installed."""
     return {name: read(machine) for name, (_, read) in TOOLS.items()}
+
+
+def locate(machine: Machine, item: Item) -> Path:
+    """The live file or folder of an item."""
+    path = Path(item.path)
+    if path.is_absolute():
+        return path
+    if item.tool == "claude":
+        if item.path == ".claude.json" and not machine.env.get("CLAUDE_CONFIG_DIR"):
+            return machine.home / item.path
+        return claude.ADAPTER.folder(machine) / path
+    if item.tool == "herdr":
+        moved = machine.env.get("HERDR_CONFIG_PATH")
+        return machine.expand(moved) if moved else herdr.TERMINAL.folder(machine) / path
+    return herdr.APP.folder(machine) / path

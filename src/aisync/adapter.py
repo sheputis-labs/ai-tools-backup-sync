@@ -29,6 +29,7 @@ class Rule:
     executable: bool = False
     keys: str = ""  # "json" or "toml": classify each key and not the file
     install: str = ""
+    locked: bool = False
 
     def fits(self, path: tuple[str, ...]) -> bool:
         return len(path) == len(self.match) and self.below(path)
@@ -87,6 +88,13 @@ def opens(rules: tuple[Rule, ...], path: tuple[str, ...]) -> bool:
     return any(len(r.match) > len(path) and r.below(path) for r in rules)
 
 
+def link_text(target: str) -> str:
+    """Windows returns absolute link targets with the prefix for long paths."""
+    if target.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + target[8:]
+    return target.removeprefix("\\\\?\\")
+
+
 def walk_folder(adapter: Adapter, root: Path, parent: tuple[str, ...] = ()) -> Iterator[Item]:
     folder = root.joinpath(*parent)
     for entry in sorted(folder.iterdir(), key=lambda p: p.name):
@@ -95,7 +103,7 @@ def walk_folder(adapter: Adapter, root: Path, parent: tuple[str, ...] = ()) -> I
         rule = find(adapter.paths, path, container=folder_here)
         base = Item(adapter.name, "/".join(path), SyncClass.ASK, note=UNKNOWN)
         if entry.is_symlink():
-            base = replace(base, link_target=str(entry.readlink()))
+            base = replace(base, link_target=link_text(str(entry.readlink())))
         if rule is None:
             if folder_here and opens(adapter.paths, path):
                 yield from walk_folder(adapter, root, path)
@@ -112,7 +120,7 @@ def walk_file(adapter: Adapter, file: Path, base: Item, rule: Rule) -> Iterator[
         data = load(file, rule.keys).data
     except (DocumentError, OSError) as error:
         reason = str(error) if isinstance(error, DocumentError) else "cannot read the file"
-        yield replace(base, note=reason)
+        yield replace(base, note=reason, error=reason)
         return
     yield from walk_keys(adapter.keys[base.path], data, replace(base, group=rule.group))
 
@@ -140,4 +148,5 @@ def _apply(item: Item, rule: Rule) -> Item:
         note=rule.note,
         executable=rule.executable,
         install=rule.install,
+        locked=rule.locked,
     )

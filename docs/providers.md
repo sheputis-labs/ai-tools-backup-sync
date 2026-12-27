@@ -1,0 +1,156 @@
+# Providers
+
+This file lists each provider, harness, and app that `aisync` knows. For each one, it shows what syncs, what does not sync, and what is important. `CLAUDE.md` holds the rule to keep it current.
+
+## Status
+
+| Provider | Inventory | Analysis | Push, pull, and backup |
+|---|---|---|---|
+| Claude Code | Works | Works, without key bindings | Not built yet |
+| Herdr (terminal) | Works | Works, without key bindings | Not built yet |
+| Herdr app (desktop) | Works | Works, without key bindings | Not built yet |
+| Codex | Planned | Planned | Planned |
+| Cursor | Planned | Planned | Planned |
+
+Nothing leaves your machine today, because push does not exist yet. "Syncs" means that the item will be part of a push.
+
+## What the results mean
+
+| Result | Meaning |
+|---|---|
+| Syncs | Goes to your private repository and to your other machines |
+| Installed again on each machine | Only the name goes to the repository. The owner program installs the item |
+| Stays local: account, employer, or client | Stays on this machine, unless you opt in for the item |
+| Stays local: this machine only | Is true for one machine only |
+| You decide first | Does not sync until you pick a class. Each unknown item starts here |
+| Never syncs | Credentials, state, caches, and history |
+
+`aisync classify` and `aisync resolve` change the class of an item. The class of an item that can hold credentials cannot change.
+
+A marker is a term that must not leave this machine, for example a client name. The tool finds your email address, GitHub accounts, host name, and git organizations by itself. Add other terms with `aisync marker`. The list stays on this machine.
+
+The tables below come from the adapter files. The first rule that matches wins, and an earlier rule for something inside a folder wins over a later rule for the folder.
+
+## Claude Code
+
+Folder: `~/.claude`, or the folder in `CLAUDE_CONFIG_DIR`. The file `.claude.json` is in the home folder by default.
+
+<!-- rules:claude -->
+| Result | Items |
+|---|---|
+| Syncs | `CLAUDE.md`<br>`AGENTS.md`<br>`rules/*`<br>`keybindings.json`<br>`skills/*`<br>`agents/*`<br>`commands/*`<br>`workflows/*`<br>`output-styles/*`<br>`themes/*`<br>`dev-mods/*/*` (self-made, exists only on this machine)<br>`settings.json > $schema`<br>`settings.json > model`<br>`settings.json > effortLevel`<br>`settings.json > attribution`<br>`settings.json > includeCoAuthoredBy`<br>`settings.json > language`<br>`settings.json > cleanupPeriodDays`<br>`settings.json > switchModelsOnFlag`<br>`settings.json > agentPushNotifEnabled`<br>`settings.json > alwaysThinkingEnabled`<br>`settings.json > autoMemoryEnabled`<br>`settings.json > modelSettings > *`<br>`settings.json > theme`<br>`settings.json > tui`<br>`settings.json > outputStyle`<br>`settings.json > statusLine`<br>`settings.json > permissions` (changes what the agent can do)<br>`settings.json > apiKeyHelper`<br>`settings.json > awsAuthRefresh`<br>`settings.json > awsCredentialExport`<br>`settings.json > otelHeadersHelper`<br>`settings.json > env > CLAUDE_CODE_*`<br>`settings.json > env > DISABLE_*`<br>`.claude.json > theme`<br>`.claude.json > editorMode` |
+| Stays local: account, employer, or client | `agent-memory/*`<br>`projects/*/memory`<br>`settings.json > autoMode` (describes the environment of the user)<br>`settings.json > env > OTEL_*` (endpoint or telemetry target)<br>`settings.json > env > CLAUDE_CODE_ENABLE_TELEMETRY` (endpoint or telemetry target)<br>`settings.json > env > *_URL` (endpoint or telemetry target)<br>`settings.json > env > *_ENDPOINT` (endpoint or telemetry target)<br>`settings.json > env > *_PROXY` (endpoint or telemetry target)<br>`settings.json > env > *_proxy` (endpoint or telemetry target) |
+| You decide first | `hooks/*` (no setting names this file)<br>`cc-plugin-*` (data that a mod stored)<br>`plugins/data/*` (data that a plugin stored)<br>`plugins/store/*` (data that a mod stored)<br>`settings.json > env > *TOKEN*` (the name suggests a secret)<br>`settings.json > env > *SECRET*` (the name suggests a secret)<br>`settings.json > env > *PASSWORD*` (the name suggests a secret)<br>`settings.json > env > *API_KEY*` (the name suggests a secret)<br>`settings.json > env > *CREDENTIAL*` (the name suggests a secret) |
+| Never syncs | `skills/synced` (claude.ai supplies these skills)<br>`skills/.*`<br>`projects/*/*`<br>`projects/*`<br>`plugins/*` (settings.json names the plugins)<br>`.credentials.json*`<br>`.DS_Store`<br>`.last-*`<br>`*.bak*`<br>`*.lock`<br>`backups`<br>`cache`<br>`daemon`<br>`daemon-*`<br>`debug`<br>`downloads`<br>`file-history`<br>`history.jsonl`<br>`ide`<br>`jobs`<br>`logs`<br>`mcp-needs-auth-cache.json`<br>`paste-cache`<br>`plans`<br>`session-env`<br>`sessions`<br>`shell-snapshots`<br>`state`<br>`stats-cache.json`<br>`statsig`<br>`tasks`<br>`teams`<br>`telemetry`<br>`todos`<br>`usage-data`<br>`rm-guard`<br>`.claude.json > projects` (trust choices and history)<br>`.claude.json > *` |
+<!-- end -->
+
+The tool decides these items by their content:
+
+| Item | Result |
+|---|---|
+| Status line script, and scripts that a hook or a helper names | Sync, also without a rule for the file name |
+| Files that `CLAUDE.md` imports with `@` | Sync inside the Claude folder. Outside it, you decide first |
+| Hooks in `settings.json` | Sync, one by one. A hook that Herdr manages is installed again with `herdr integration install claude` |
+| `enabledPlugins` and `extraKnownMarketplaces` | The official marketplace syncs. All others stay local, because the tool cannot confirm yet that they are public |
+| MCP servers of the user | A local command syncs. A server on a private host stays local. For another remote server, you decide first |
+| MCP servers of one project | Stay local |
+
+Important:
+
+- Sign in to Claude Code again on each machine. Credentials never sync.
+- Memories stay local by default, because they can hold private facts. They have no backup until you opt in.
+- Claude Code downloads the enabled plugins at start, so the plugin cache does not sync.
+- Skills and plugins from claude.ai follow your account by themselves.
+- A mod in `dev-mods/` has no marketplace. Without a sync, this machine has the only copy.
+- On Windows, the status line runs in Git Bash, or in PowerShell without Git Bash.
+- Secret detection is not built yet (task group 6). It must work before the first push.
+
+## Herdr (terminal)
+
+Folder: `~/.config/herdr` on macOS and Linux, `%APPDATA%\herdr` on Windows. `HERDR_CONFIG_PATH` can move the file `config.toml`.
+
+<!-- rules:herdr -->
+| Result | Items |
+|---|---|
+| Syncs | `config.toml > theme`<br>`config.toml > keys > command`<br>`config.toml > keys > *`<br>`config.toml > terminal > default_shell` (program path)<br>`config.toml > terminal > *`<br>`config.toml > ui`<br>`config.toml > update`<br>`config.toml > worktrees`<br>`config.toml > session`<br>`config.toml > advanced`<br>`config.toml > experimental` |
+| Installed again on each machine | `plugins.json` (see: herdr plugin list) |
+| Stays local: account, employer, or client | `endpoints.json` (saved SSH machines)<br>`config.toml > remote` (remote access)<br>`config.toml > server` (network access) |
+| Never syncs | `endpoint-selection.json`<br>`.plugins.lock`<br>`session*.json`<br>`session-snapshots`<br>`*.log`<br>`*.sock*`<br>`.DS_Store`<br>`release-notes.json`<br>`product-announcements.json`<br>`config.toml > onboarding` |
+<!-- end -->
+
+Important:
+
+- Saved SSH machines stay local. Herdr does not document their file, so a later version reads `herdr machine list`.
+- A Herdr plugin that is linked from a local folder needs a copy of its source.
+- Comments in `config.toml` stay in place.
+
+## Herdr app (desktop)
+
+Folder: `~/.config/herdr-app`, or the folder in `HERDR_APP_HOME`. The Windows folder is not confirmed yet.
+
+<!-- rules:herdr-app -->
+| Result | Items |
+|---|---|
+| Syncs | `settings.json` (can name programs and files)<br>`programs.json`<br>`AGENTS.local.md`<br>`shared.json > layout` |
+| You decide first | `keys.json` (cannot tell if this shipped file has changes)<br>`themes/*` (cannot tell if this shipped file has changes)<br>`mods/*`<br>`layouts/*` |
+| Never syncs | `AGENTS.md`<br>`CLAUDE.md`<br>`*.d.ts`<br>`frame`<br>`icons`<br>`view.json`<br>`window.json`<br>`windows.json`<br>`seen.json`<br>`installed.json`<br>`data`<br>`telemetry`<br>`update-notes*`<br>`*.sock`<br>`*.error`<br>`*.reset-*`<br>`*.corrupt-*`<br>`.DS_Store`<br>`shared.json > *` (state of this machine) |
+<!-- end -->
+
+The tool compares mods and layouts with `installed.json`, the record of the shipped files:
+
+| Item | Result |
+|---|---|
+| Mod that Herdr shipped, with no change | Never syncs |
+| Mod that you made, or a shipped mod with changes | Syncs |
+| Layout that you made | Syncs |
+| Layout with a shipped name | You decide first. Herdr hashes layouts in a form that is not public |
+
+Important:
+
+- An untouched `keys.json` gets new default shortcuts on a Herdr upgrade. An edited file does not. Do not sync it if you made no changes.
+- Herdr writes `AGENTS.md`, `*.d.ts`, `frame/`, and `icons/` again at each start. Put your notes in `AGENTS.local.md`.
+- Mods, `programs.json`, and `settings.json` can start programs. A pull will ask for approval.
+- Herdr adds `jsconfig.json` and `gpui-kit.d.ts` to mod folders. The tool ignores these files.
+
+## Codex
+
+Planned as `add-codex-adapter`. This table is the plan and not the current behavior.
+
+| Item | Class | Notes |
+|---|---|---|
+| `~/.codex/AGENTS.md` | sync | A symlink to the Claude file. Store the link, not the content |
+| `config.toml` | sync by key | Preferences sync. `projects`, `hooks.state`, `marketplaces` with local sources, `notify`, and app-managed MCP servers do not |
+| `<profile>.config.toml`, `prompts/`, `rules/`, `keybindings.json`, user skills | sync | Leave out `skills/.system/` |
+| `hooks.json` | sync by entry | Leave out the Herdr entry. Codex asks for trust again, because the trust record holds the path |
+| `memories/` | account | Private facts |
+| `auth.json`, SQLite files, sessions, logs, caches | never | Credentials and state |
+
+## Cursor
+
+Planned as `add-cursor-adapter`. This table is the plan and not the current behavior.
+
+| Item | Class | Notes |
+|---|---|---|
+| `User/settings.json`, `keybindings.json`, `snippets/` | sync | The folder differs for each operating system |
+| `~/.cursor/mcp.json` | sync | Secrets in `env` and `headers` |
+| `~/.cursor/cli-config.json` | sync by key | Can hold state next to permissions |
+| `~/.cursor` commands, skills, hooks | sync | The public sources disagree on the paths. Test on a real install |
+| Extension list | reinstall | `cursor --list-extensions` |
+| User rules in the Cursor settings window | not possible now | Not found as a plain file. The user copies them by hand |
+
+## Styling
+
+Styling is a group that the user can select alone in a setup.
+
+| Tool | Items |
+|---|---|
+| Claude Code | `themes/`, the theme preference, `output-styles/`, the status line and its script, `tui` |
+| Herdr | `[theme]` in `config.toml` |
+| Herdr app | `themes/`, changed `layouts/`, fonts, `colors`, `appearance`, `zoom`, user icons, sound files, `programs.json` tiles |
+| Codex and Cursor (later) | TUI theme, editor theme and its extension, fonts, snippets |
+
+The window size and the display ID do not sync. A layout holds `traffic_lights`, which is a macOS window setting, so the Windows and Linux result needs a test.
+
+## Not covered
+
+The tool does not sync these items: programs that scripts call (`jq`, `git`, `bash`), font files, shell files, terminal key settings, launch agents, `~/.config/anthropic`, and the configuration of the Claude desktop app.
