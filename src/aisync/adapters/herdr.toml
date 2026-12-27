@@ -1,0 +1,123 @@
+title = "Herdr"
+
+[root]
+default = "~/.config/herdr"
+windows = "%APPDATA%/herdr"
+
+[[path]]
+match = "config.toml"
+class = "ask"
+keys = "toml"
+
+[[path]]
+match = "endpoints.json"
+class = "account"
+note = "saved SSH machines"
+
+[[path]]
+match = "endpoint-selection.json"
+class = "never"
+
+[[path]]
+match = "plugins.json"
+class = "reinstall"
+group = "plugins"
+note = "see: herdr plugin list"
+install = "herdr plugin install <owner>/<repo>"
+
+[[path]]
+match = ".plugins.lock"
+class = "never"
+
+[[path]]
+match = "session*.json"
+class = "never"
+
+[[path]]
+match = "session-snapshots"
+class = "never"
+
+[[path]]
+match = "*.log"
+class = "never"
+
+[[path]]
+match = "*.sock*"
+class = "never"
+
+[[path]]
+match = ".DS_Store"
+class = "never"
+
+[[path]]
+match = "release-notes.json"
+class = "never"
+
+[[path]]
+match = "product-announcements.json"
+class = "never"
+
+[[keys."config.toml"]]
+match = ["onboarding"]
+class = "never"
+
+[[keys."config.toml"]]
+match = ["theme"]
+class = "sync"
+group = "styling"
+
+[[keys."config.toml"]]
+match = ["keys", "command"]
+class = "sync"
+group = "keys"
+executable = true
+
+[[keys."config.toml"]]
+match = ["keys", "*"]
+class = "sync"
+group = "keys"
+
+[[keys."config.toml"]]
+match = ["terminal", "default_shell"]
+class = "sync"
+note = "program path"
+executable = true
+
+[[keys."config.toml"]]
+match = ["terminal", "*"]
+class = "sync"
+
+[[keys."config.toml"]]
+match = ["ui"]
+class = "sync"
+group = "styling"
+
+[[keys."config.toml"]]
+match = ["update"]
+class = "sync"
+
+[[keys."config.toml"]]
+match = ["worktrees"]
+class = "sync"
+
+[[keys."config.toml"]]
+match = ["session"]
+class = "sync"
+
+[[keys."config.toml"]]
+match = ["advanced"]
+class = "sync"
+
+[[keys."config.toml"]]
+match = ["experimental"]
+class = "sync"
+
+[[keys."config.toml"]]
+match = ["remote"]
+class = "account"
+note = "remote access"
+
+[[keys."config.toml"]]
+match = ["server"]
+class = "account"
+note = "network access"

@@ -1,0 +1,35 @@
+[project]
+name = "ai-tools-backup-sync"
+version = "0.1.0"
+description = "Back up and sync the configuration of AI coding tools between machines."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["keyring>=25.7", "tomlkit>=0.15"]
+
+[project.scripts]
+aisync = "aisync.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.0,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "aisync"
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.14"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = ["S603", "S607"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

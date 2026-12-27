@@ -4,7 +4,14 @@ This project is a tool that backs up the user-level configuration of AI coding t
 
 The tool moves instructions, skills, plugins, styling, key bindings, and settings. Items that belong to an account, an employer, or a client stay on the machine by default. A guest mode sets up a workstation at another company, with no way to push from it.
 
-The project has a specification and no code yet.
+The project is at an early stage. It can list your configuration, but it cannot back up or sync yet. These commands only read files, and their output holds no configuration values:
+
+```
+uvx --from git+https://github.com/sheputis-labs/ai-tools-backup-sync aisync inventory
+uvx --from git+https://github.com/sheputis-labs/ai-tools-backup-sync aisync doctor
+```
+
+The output can hold folder names, server names, and plugin names. Read it before you share it.
 
 - [Proposal](openspec/changes/add-backup-sync-core/proposal.md): the reason and the scope.
 - [Design](openspec/changes/add-backup-sync-core/design.md): the decisions, risks, and open questions.
@@ -13,3 +20,14 @@ The project has a specification and no code yet.
 - [Configuration inventory](docs/config-inventory.md): what syncs, what does not, and why.
 - [Options analysis](docs/options-analysis.md): probable and improbable options.
 - [Roadmap](docs/roadmap.md): later changes.
+
+## Development
+
+```
+uv sync
+uv run pytest
+uv run ruff check
+uv run ruff format --check
+```
+
+Tests use fake home folders with invented data. Do not add real configuration to this repository, because it is public.

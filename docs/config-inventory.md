@@ -40,13 +40,14 @@ This file lists what each tool stores and the proposed sync class. `design.md` d
 
 ## Herdr
 
-Two programs have separate folders.
+Two programs have separate folders. On Windows, the Herdr documentation gives `%APPDATA%\herdr\config.toml` for the first one.
 
 | Item | Class | Notes |
 |---|---|---|
 | `~/.config/herdr/config.toml` | sync | Theme, keys, commands, `default_shell`, `new_cwd`. Keep comments. `HERDR_CONFIG_PATH` can move it |
 | `~/.config/herdr/session.json`, snapshots, logs, sockets | never | State with absolute paths |
-| Saved SSH machines (`herdr machine list`) | account | Host names and user names. The storage location needs a check |
+| Saved SSH machines (`herdr machine list`) | account | Host names and user names. The file location is not documented, so the tool reads the command output |
+| Herdr plugins (`herdr plugin list`) | reinstall | From GitHub. A plugin linked from a local folder needs a copy of its source |
 | Installed integrations (`herdr integration status`) | reinstall | Claude and Codex hooks on the first machine |
 | `~/.config/herdr-app/settings.json` | sync | `core`, sound files, and `worktrees.directory` hold paths |
 | `keys.json` | sync, differences only | An edited file gets no new defaults |
@@ -56,7 +57,7 @@ Two programs have separate folders.
 | `AGENTS.md`, `*.d.ts`, `frame/`, `icons/` | never | Herdr writes them again at start |
 | `view.json`, `window.json`, `seen.json`, `installed.json`, `data/`, `telemetry/`, caches, sockets | never | State |
 
-`installed.json` holds a hash for each shipped file. For mods, the hash is 64-bit FNV-1a of the file. All 334 mod files on the first machine matched, so the tool can detect a changed shipped mod. The three layout hashes did not match any simple hash of the file. The tool must treat an unmatched layout as `ask`.
+`installed.json` holds a hash for each shipped file. For mods, the hash is 64-bit FNV-1a of the file. All 334 mod files on the first machine matched, so the tool can detect a changed shipped mod. The three layout hashes did not match any simple hash of the file. The tool must treat an unmatched layout as `ask`. Herdr does not record `keys.json` and `themes/`, so they are `ask` too. It adds `jsconfig.json` and `gpui-kit.d.ts` to mod folders without a record, and the tool ignores these files.
 
 ## Codex (later change)
 
