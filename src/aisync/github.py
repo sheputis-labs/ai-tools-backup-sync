@@ -97,14 +97,15 @@ class GitHub:
         the address. Both can lead to another account, so they do not count here.
         """
         login = base64.b64encode(f"x-access-token:{self.token()}".encode()).decode()
-        options = {
-            f"http.https://{HOST}/.extraheader": f"AUTHORIZATION: basic {login}",
-            "credential.helper": "",
-            f"url.{url}.insteadOf": url,  # the longest match wins
-            f"url.{url}.pushInsteadOf": url,
-        }
+        options = [
+            (f"http.{url}.extraheader", ""),  # removes a header from the files of the user
+            (f"http.{url}.extraheader", f"AUTHORIZATION: basic {login}"),
+            ("credential.helper", ""),
+            (f"url.{url}.insteadOf", url),  # the longest match wins
+            (f"url.{url}.pushInsteadOf", url),
+        ]
         result = {"GIT_CONFIG_COUNT": str(len(options))}
-        for number, (name, value) in enumerate(options.items()):
+        for number, (name, value) in enumerate(options):
             result |= {f"GIT_CONFIG_KEY_{number}": name, f"GIT_CONFIG_VALUE_{number}": value}
         return result
 

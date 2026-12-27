@@ -18,10 +18,18 @@ from .keys import KeyMap
 from .machine import Machine
 from .model import Item, SyncClass
 from .private import write_private
-from .variables import check_name
+from .variables import check_name, check_value
 
 FORMAT = 1
-LOCAL_CLASSES = {SyncClass.MACHINE, SyncClass.ACCOUNT, SyncClass.NEVER, SyncClass.ASK}
+LOCAL_CLASSES = set(SyncClass) - {SyncClass.SYNC}
+# These findings protect one machine, so another machine cannot accept them.
+LOCAL_CHECKS = {"secret", "marker", "machine-value"}
+WAITS = "another machine syncs it. Decide for this machine: aisync resolve"
+# A shared folder is only a proposal, and it can reach a command line.
+_SHARED_FOLDER = re.compile(r"~(/[\w@+ -][\w.@+ -]*)*")
+
+
+YOUR_CHOICE = "your choice"
 
 
 class StoreError(ValueError):
@@ -156,6 +164,8 @@ class Store:
     connections: dict[str, Connection] = field(default_factory=dict)
     machine_id: str = ""
     markers: list[str] = field(default_factory=list)
+    # Items that stay local by default, and that this machine agreed to sync.
+    confirmed: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
 
     @property
     def portable(self) -> Path:
@@ -181,6 +191,9 @@ class Store:
             raise StoreError("machine.toml has a connection that is not valid") from None
         store.machine_id = local.get("id", "")
         store.markers = list(local.get("markers", []))
+        store.confirmed = {
+            (r.get("item", ""), tuple(r.get("key", ()))) for r in local.get("confirmed", [])
+        }
         return store
 
     def save(self) -> None:
@@ -189,7 +202,8 @@ class Store:
             write_private(self.private / "aisync.toml", self.rules_text(self.opted, "private"))
         filled = {kind: _filled(c) for kind, c in self.connections.items()}
         connections = {"connection": filled}
-        head = {"id": self.machine_id, "markers": self.markers}
+        confirmed = [{"item": i, "key": list(k)} for i, k in sorted(self.confirmed)]
+        head = {"id": self.machine_id, "markers": self.markers, "confirmed": confirmed}
         _write(
             self.folder / "machine.toml",
             head | self.local.tables() | connections,
@@ -218,11 +232,16 @@ class Store:
 
     def variables(self) -> dict[str, str]:
         """The value of this machine wins over the shared default."""
-        return self.shared.variables | self.local.variables
+        shared = {
+            name: value if _SHARED_FOLDER.fullmatch(value) else ""
+            for name, value in self.shared.variables.items()
+        }
+        return shared | self.local.variables
 
     def set_variable(self, name: str, value: str) -> None:
         """Other machines learn the name. They get the value only if it is below home."""
         check_name(name)
+        check_value(name, value)
         if value.startswith("~/"):
             self.shared.variables.setdefault(name, value)
         else:
@@ -230,7 +249,9 @@ class Store:
         self.local.variables[name] = value
 
     def accepts(self, decision: Decision) -> bool:
-        return decision in self.shared.accepted or decision in self.local.accepted
+        if decision in self.local.accepted:
+            return True
+        return decision.check not in LOCAL_CHECKS and decision in self.shared.accepted
 
     def accept(self, decision: Decision, *, shared: bool) -> None:
         if not self.accepts(decision):
@@ -253,13 +274,37 @@ class Store:
     ) -> None:
         if item.locked:
             raise StoreError("this item can hold credentials, so its class cannot change")
+        if cls is SyncClass.SYNC and item.cls is SyncClass.NEVER and item.note != YOUR_CHOICE:
+            raise StoreError("this item holds state of the tool, so it never syncs")
         if role and role not in (*self.shared.roles, *self.local.roles, *self.opted.roles):
             raise StoreError(f"unknown role: {role}")
+        if item.note == WAITS:
+            # The rule belongs to another machine, so this answer does not change it.
+            if cls is SyncClass.SYNC:
+                self.confirmed.add((item.file, item.key))
+            else:
+                self.local.choices.append(Choice(item.file, item.key, cls))
+            return
         self._forget(item)
         rules = self.local if cls in LOCAL_CLASSES else self.shared
         rules.choices.append(Choice(item.file, item.key, cls, role, systems))
+        if cls is SyncClass.SYNC:
+            self.confirmed.add((item.file, item.key))
+            return
+        # The rules in the repository must not name an item that stays here.
+        self.shared.accepted = [
+            d
+            for d in self.shared.accepted
+            if (d.item, d.key[: len(item.key)]) != (item.file, item.key)
+        ]
+
+    def profiles(self) -> list["Profile"]:
+        """The other machines of the user. The private repository lists them."""
+        files = sorted((self.private / "machines").glob("*.toml"))
+        return [p for p in map(Profile.load, files) if p.id != self.machine_id]
 
     def _forget(self, item: Item) -> None:
+        self.confirmed.discard((item.file, item.key))
         for rules in (self.shared, self.local, self.opted):
             rules.choices = [c for c in rules.choices if (c.item, c.key) != (item.file, item.key)]
 
@@ -278,14 +323,21 @@ class Store:
             raise StoreError("this item syncs already")
         if item.key[:1] == ("hooks",):
             raise StoreError("one hook has no fixed name, so it cannot be opted in")
+        if item.key[:1] == ("projects",):
+            raise StoreError("an MCP server of one project cannot be opted in")
         self.add_role(role)
         if role not in self.opted.roles:
             self.opted.roles.append(role)
         self._forget(item)
         self.opted.choices.append(Choice(item.file, item.key, SyncClass.SYNC, role))
+        self.confirmed.add((item.file, item.key))
 
     def apply(self, items: list[Item]) -> list[Item]:
-        """Put the choices of the user on the inventory. A local choice wins."""
+        """Put the choices of the user on the inventory. A local choice wins.
+
+        A rule from a repository cannot make an item sync that stays local by default. This
+        machine must confirm it first.
+        """
         choices = {
             (c.item, c.key): c
             for rules in (self.shared, self.opted, self.local)
@@ -299,17 +351,43 @@ class Store:
                 # A plugin follows the decision about its marketplace.
                 market = item.key[1].rpartition("@")[2]
                 choice = choices.get((item.file, ("extraKnownMarketplaces", market)))
-            if choice and not item.locked:
+            if choice and choice.cls is SyncClass.SYNC and item.cls is SyncClass.NEVER:
+                choice = None
+            if choice and (item.file, item.key) not in opted and self._waits(item, choice):
+                item = replace(item, cls=SyncClass.ASK, note=WAITS)
+            elif choice and not item.locked:
                 item = replace(
                     item,
                     cls=choice.cls,
                     role=choice.role,
                     systems=choice.systems,
-                    note="your choice",
+                    note=YOUR_CHOICE,
                     private=(choice.item, choice.key) in opted and choice.cls is SyncClass.SYNC,
                 )
             result.append(item)
-        return result
+        return _with_owner(result)
+
+    def _waits(self, item: Item, choice: Choice) -> bool:
+        if choice.cls is not SyncClass.SYNC or item.cls is SyncClass.SYNC:
+            return False
+        return (choice.item, choice.key) not in self.confirmed
+
+
+def _with_owner(items: list[Item]) -> list[Item]:
+    """A setting for a self-made plugin or a skill names it, so it has the same class."""
+    owners = {i.file: i for i in items if not i.key}
+    folders = {"aisync": "claude/@plugins/", "skills-dir": "claude/skills/"}
+    result = []
+    for item in items:
+        if item.key[:1] in (("enabledPlugins",), ("pluginConfigs",)):
+            name, _, market = item.key[1].rpartition("@")
+            owner = owners.get(folders.get(market, "") + name)
+            if owner and owner.cls is not SyncClass.SYNC and item.cls is SyncClass.SYNC:
+                item = replace(item, cls=owner.cls, note=owner.note)
+            elif owner and owner.private:
+                item = replace(item, private=True)
+        result.append(item)
+    return result
 
 
 def state_folder(machine: Machine) -> Path:
@@ -368,7 +446,7 @@ class Profile:
     os: str
     roles: tuple[str, ...] = ()
     tools: Mapping[str, str] = field(default_factory=dict)
-    programs: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()  # common programs that the machine does not have
 
     @classmethod
     def load(cls, file: Path) -> "Profile":
@@ -379,7 +457,7 @@ class Profile:
                 data["os"],
                 tuple(data.get("roles", ())),
                 dict(data.get("tools", {})),
-                tuple(data.get("programs", ())),
+                tuple(data.get("missing", ())),
             )
         except KeyError as error:
             raise StoreError(f"{file.name} has no value for {error}") from None
@@ -390,7 +468,7 @@ class Profile:
                 "id": self.id,
                 "os": self.os,
                 "roles": list(self.roles),
-                "programs": list(self.programs),
+                "missing": list(self.missing),
                 "tools": dict(self.tools),
             }
         )

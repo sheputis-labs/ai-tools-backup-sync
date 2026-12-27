@@ -30,7 +30,7 @@ The system SHALL restore all items or selected items from an archive. A restore 
 - **THEN** the analysis runs for Linux before each write
 
 ### Requirement: Archive safety
-Before a write, the system SHALL check each checksum and each path. It MUST NOT write outside the managed folders.
+Before a write, the system SHALL check each checksum and each path. It MUST NOT write outside the managed folders, except to a file in the home folder that a setting names. Such a file needs approval, and it MUST NOT be in a place that holds credentials or starts programs.
 
 #### Scenario: Changed archive
 - **WHEN** a file in the archive does not match its checksum

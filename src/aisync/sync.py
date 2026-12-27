@@ -3,6 +3,7 @@
 import difflib
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -16,24 +17,28 @@ from uuid import uuid4
 
 from . import extensions, secretcli
 from . import vault as vaults
-from .analysis import Report, analyze, tool_versions
+from .analysis import Report, analyze, arriving, tool_versions
 from .archive import VAULT, Archive, decrypt, is_encrypted, unpack
-from .checks import BUNDLED_FONTS, front_matter, programs_of, server_id
+from .checks import BUNDLED_FONTS, front_matter, older, programs_of, server_id
+from .claude import HERDR_INSTALL
 from .connect import SYNCED, check_repository
-from .content import Piece
+from .content import Piece, readable
 from .documents import parse
 from .findings import Finding, Severity
 from .fonts import named_fonts
 from .github import GitHub
 from .herdr import app_fonts
-from .inventory import collect
+from .inventory import collect, locate
 from .live import (
+    ACCOUNT,
+    IN_THE_WAY,
     Local,
     Values,
     Write,
     WriteError,
     Writer,
     always_hold,
+    as_shown,
     capture,
     digest,
     execute,
@@ -41,12 +46,13 @@ from .live import (
     links_from_copies,
     rendered,
     replace_file,
+    still_there,
     unknown_values,
 )
 from .machine import Machine
 from .merge import Conflict, Merged, merge3, merge_text, whole_folders
 from .model import Item, SyncClass
-from .policy import label, unit_needs_approval, unit_of
+from .policy import default_class, label, takes_guard_away, unit_needs_approval, unit_of
 from .private import write_private
 from .remote import Remote
 from .repository import BehindError, Repository, Tree
@@ -55,10 +61,20 @@ from .secretstore import SecretStore
 from .sides import FULL, IN_PRIVATE, Side, units
 from .snapshots import Snapshot, list_snapshots, top_values
 from .state import MISSING, Address, Blob, State, covers, equal, is_data
-from .store import Profile, Store, rules_kind
+from .store import WAITS, Decision, Profile, Store, rules_kind
 from .variables import VariableError
 
 MOST_DELETIONS = 5
+# Programs that configurations often call. A profile names those that the machine does not have.
+COMMON = (
+    *("bash", "bat", "bun", "cargo", "claude", "curl", "deno", "docker", "eza", "fd", "fzf", "gh"),
+    *("git", "go", "herdr", "jq", "node", "npm", "npx", "perl", "pnpm", "pwsh", "python3", "rg"),
+    *("ruby", "tmux", "uv", "uvx", "wget", "yarn"),
+)
+MOST_NAMES = 20
+NO_FOLDER = "has no folder on this machine. To bring it back, run: aisync pull"
+# A warning about another machine does not say that this item is wrong.
+ADVICE = {"version"}
 RULES = "aisync.toml"
 LONGEST_DIFF = 80
 
@@ -106,6 +122,11 @@ class Engine:
     vault: bytes = b""  # the vault of an archive
 
     def __post_init__(self) -> None:
+        # Names and content of a repository must not control the terminal.
+        say, ask = self.say, self.ask
+        self.say = lambda text: say(_clean(text))
+        self.ask = lambda text: ask(_clean(text))
+        self.stopped: dict[Address, str] = {}  # items that a problem held back
         self.kind = "private" if self.private else "portable"
         self.folder = self.store.private if self.private else self.store.portable
         connection = self.store.connections.get(self.kind)
@@ -194,6 +215,8 @@ class Engine:
             self.store,
             known=known,
             scan=self.scan,
+            profiles=() if self.private else self.store.profiles(),
+            which=self.machine.which,
             mine=side.mine,
             portable=not self.private,
         )
@@ -216,7 +239,8 @@ class Engine:
             if keep == "local":  # a pull brings everything back
                 base.take(State(), (tool, ()))
             else:
-                local.held[tool, ()] = "has no folder on this machine"
+                local.held[tool, ()] = NO_FOLDER
+        self._still_here(local, base)
         for area in local.held:
             local.state.take(base, area)
         if not self.private and "claude" not in local.missing:
@@ -232,10 +256,33 @@ class Engine:
                 merged.outgoing.append(unit)
         return View(report, values, local, base, remote, merged, side)
 
+    def _still_here(self, local: Local, base: State) -> None:
+        """A file that aisync cannot read, or that no setting names now, is not deleted."""
+        damaged = extensions.damaged(self.machine)
+        for file in base.files:
+            tool, _, path = file.partition("/")
+            if path.startswith(extensions.AREA) and path.split("/")[1] in damaged:
+                continue  # the complete plugin is held
+            if file in local.state.files or tool in local.missing or local.reason((file, ())):
+                continue
+            if path.startswith("~/") and tool not in local.broken:
+                continue  # the setting that named the file is gone, so the repository can drop it
+            if any(covers((d, ()), (file, ())) for d in local.default):
+                continue
+            place = locate(self.machine, Item(tool, path, SyncClass.SYNC))
+            if still_there(place, self.machine.home):
+                local.held[file, ()] = "is on this machine, but aisync cannot read it as an item"
+
     def _self_made(self, local: Local, base: State, keep: str) -> None:
         """Claude Code deletes old mods. That is not a decision of the user, so the copy in
         the repository stays, and a pull brings it back as a plugin of this machine."""
-        known = extensions.names_in(local.state) | extensions.listed(self.machine)
+        damaged = extensions.damaged(self.machine) - extensions.names_in(local.state)
+        for name in damaged & extensions.names_in(base):
+            for address in (extensions.unit(name), extensions.switch(name)):
+                local.held[address] = "has a plugin.json that aisync cannot read"
+                local.stopped.add(address)
+                local.state.take(base, address)
+        known = extensions.names_in(local.state) | extensions.listed(self.machine) | damaged
         for name in sorted(extensions.names_in(base) - known):
             for address in (extensions.unit(name), extensions.switch(name)):
                 if keep == "local":
@@ -286,16 +333,33 @@ class Engine:
             self.say(f"  ! {label(unit)}")
         if not self.private:
             self._counts(view.report)
+        roles = self.store.local.roles
+        rules = self.store.opted if self.private else self.store.shared
+        for choice in rules.choices:
+            if choice.role and choice.role not in roles:
+                name = label((choice.item, choice.key))
+                self.say(f"  only for machines with the role {choice.role}: {name}")
+        self._skipped(view)
         for address, reason in view.remote.refused:
             self.say(f"  refused from the repository: {label(address)}, {reason}")
 
     def _counts(self, report: Report) -> None:
         backed_up = "private" in self.store.connections
-        local = [i for i in report.local_only if not (backed_up and i.cls is SyncClass.MACHINE)]
+        local = [
+            i
+            for i in report.local_only
+            if not backed_up or i.cls is not SyncClass.MACHINE or i.key[:1] == ("hooks",)
+        ]
         self.say(
             f"{len(report.undecided)} undecided, {len(report.of(Severity.BLOCK))} blocked, "
             f"{len(report.of(Severity.WARN))} warnings. Details: aisync check"
         )
+        for item in report.undecided[:MOST_NAMES]:
+            self.say(f"  undecided: {item.place}" + (f" ({item.note})" if item.note else ""))
+        if len(report.undecided) > MOST_NAMES:
+            self.say(f"  ... {len(report.undecided) - MOST_NAMES} more")
+        if report.undecided:
+            self.say("To decide, run: aisync resolve")
         self.say(f"{len(local)} items stay local and have no backup. List: aisync inventory")
 
     def diff(self, name: str = "") -> bool:
@@ -332,16 +396,28 @@ class Engine:
             return
         self._lines(old, new, unit)
 
-    def _lines(self, old: State, new: State, unit: Address) -> None:
+    def _skipped(self, view: View) -> None:
+        for file, names in view.remote.skipped.items():
+            keys = [n.rpartition(":")[2] for n in names]
+            more = f", and {len(keys) - 5} more" if len(keys) > 5 else ""
+            self.say(f"  {file}: this system does not get {', '.join(keys[:5])}{more}")
+            self.say("    These keys use Cmd. To map them, run on the Mac: aisync resolve")
+
+    def _lines(self, old: State, new: State, unit: Address, *, whole: bool = False) -> None:
+        """`whole` shows everything, because the user decides about code."""
         before, after = dict(old.under(unit)), dict(new.under(unit))
         for file in dict.fromkeys((*before, *after)):
-            sides = [_text(s.get(file, MISSING)).splitlines() for s in (before, after)]
+            blobs = [s.get(file, MISSING) for s in (before, after)]
+            sides = [_text(b, whole=whole).splitlines() for b in blobs]
+            can_run = [isinstance(b, Blob) and b.executable for b in blobs]
             lines = list(difflib.unified_diff(*sides, "before", "after", lineterm="", n=2))[2:]
             if len(before) + len(after) > 2:
                 self.say(f"    {file}")
-            for line in lines[:LONGEST_DIFF]:
+            if can_run[0] != can_run[1] and blobs[1] is not MISSING:
+                self.say(f"    {file} {'can run as a program' if can_run[1] else 'cannot run'}")
+            for line in lines if whole else lines[:LONGEST_DIFF]:
                 self.say(f"    {_printable(line)}")
-            if len(lines) > LONGEST_DIFF:
+            if len(lines) > LONGEST_DIFF and not whole:
                 self.say(f"    ... {len(lines) - LONGEST_DIFF} more lines")
 
     # Pull.
@@ -353,6 +429,7 @@ class Engine:
             self.repository.fetch()
             vault = self._join_vault() if self.private and not dry_run else None
             self._ask_variables(dry_run)
+            first = not self.synced_file.is_file()
             view = self.view(keep="local")
             result, base = self._apply(view, yes, dry_run, only)
             if dry_run:
@@ -364,9 +441,38 @@ class Engine:
             self.repository.advance()
             if vault:
                 write_private(self.folder / VAULT, vault)  # git wrote its own version
+            self._confirm_written(result)
             self.store.save()
             self._report(result)
+            waiting = [i for i in view.report.undecided if i.note == WAITS]
+            if waiting:
+                self.say(f"{len(waiting)} items sync on another machine, but not on this one.")
+                self.say("To decide, run: aisync resolve")
+            if first and not self.private:
+                self._first_steps()
             return result
+
+    def _confirm_written(self, result: Result) -> None:
+        """The user accepted these items in the plan, so there is no second question. An item
+        that belongs to an account by default still waits."""
+        for choice in self.store.shared.choices:
+            area = (choice.item, choice.key)
+            hit = any(covers(area, u) or covers(u, area) for u in result.written)
+            if (
+                hit
+                and choice.cls is SyncClass.SYNC
+                and default_class(area) is not SyncClass.ACCOUNT
+            ):
+                self.store.confirmed.add(area)
+
+    def _first_steps(self) -> None:
+        """What a new machine still needs. aisync never copies a sign-in."""
+        found = collect(self.machine)
+        if found["claude"] is not None:
+            self.say("Sign in to Claude Code: start claude, and follow its steps.")
+            managed = any(i.cls is SyncClass.REINSTALL for i in found["claude"])
+            if self.machine.which("herdr") and not managed:
+                self.say(f"For the Herdr integration, run: {HERDR_INSTALL}")
 
     def _apply(
         self, view: View, yes: bool, dry_run: bool, only: Sequence[str]
@@ -375,9 +481,17 @@ class Engine:
         result = Result()
         target, base = view.merged.state, view.remote.state.clone()
         wanted = units(view.merged.incoming)
+        writer = Writer(self.machine, view.local, target, view.values)
         for unit in list(wanted):
             chosen = _selected(unit, only)
+            if chosen and unit[0].split("/")[1] == "~" and target.get(unit) is MISSING:
+                # The file is outside the folder of the tool, so aisync never deletes it.
+                self.say(f"  {label(unit)}: the repository dropped it. The file stays here.")
+                wanted.remove(unit)
+                target.take(view.local.state, unit)
+                continue
             reason = view.local.reason(unit) or self._not_installed(unit) if chosen else ""
+            reason = reason or (writer.source_of_plugin(unit) if chosen else "")
             if reason or not chosen:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
@@ -390,6 +504,7 @@ class Engine:
         self._plan("Changes on this machine:", view.local.state, target, wanted)
         for conflict in conflicts:
             self.say(f"  ! {label(conflict.address)}: changed on both sides")
+        self._skipped(view)
         self._programs(view, target, wanted)
         if dry_run:
             return result, base
@@ -404,12 +519,13 @@ class Engine:
             reason = (
                 self._unready(view, target, unit)
                 or self._no_plugin(target, unit)
+                or (IN_THE_WAY if any(map(writer.in_the_way, _files(target, unit))) else "")
                 or self._refused(view, target, unit)
             )
             if reason:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
-        self._write(view, target, base, wanted, result)
+        self._write(view, writer, base, wanted, result)
         return result, base
 
     def _join_vault(self) -> bytes | None:
@@ -449,13 +565,20 @@ class Engine:
         for each in views:
             if each.report.scan_error:
                 raise SyncError(f"the secret scan is not complete: {each.report.scan_error}")
+            self.stopped |= {a: each.local.held[a] for a in each.local.stopped}
             for area, reason in each.local.held.items():
                 if reason not in _QUIET and not (full and each is view and reason in _LOCAL):
-                    self.say(f"  not in the archive: {label(area)}: {reason}")
+                    old = any(True for _ in each.remote.state.under(area))
+                    text = "in its version from the repository" if old else "not in the archive"
+                    self.say(f"  {text}: {label(area)}: {reason}")
+        if warnings := view.report.of(Severity.WARN):
+            self.say(f"{len(warnings)} warnings. Details: aisync check")
+        self._own_rules(view)
         archive = Archive(self.machine.os, tool_versions(self.machine.which))
-        archive.portable = view.remote.update(view.merged.state)
+        view.remote.update(view.merged.state)
+        archive.portable = view.remote.purge(self._account_areas(view))
         archive.portable[RULES] = self.store.rules_text(self.store.shared)
-        self._last_check({}, archive.portable, view.values)
+        self._last_check(self._committed(), archive.portable, view)
         if full:
             found = units(views[1].merged.state.leaves())
             self._plan(
@@ -464,7 +587,7 @@ class Engine:
             if not self.interactive or not self._agrees("Add these items to the archive?"):
                 raise Stopped("nothing was written")
             archive.account = views[1].remote.update(views[1].merged.state)
-            self._last_check({}, archive.account, views[1].values)
+            self._last_check({}, archive.account, views[1])
         texts = [
             c.decode("utf-8", "ignore")
             for t in (archive.portable, archive.account)
@@ -495,6 +618,12 @@ class Engine:
                 content = decrypt(content, self.ask_hidden)
             archive = unpack(content)
             self.vault = archive.vault
+            here = tool_versions(self.machine.which)
+            for tool, version in archive.tools.items():
+                if older(here.get(tool, ""), version):
+                    self.say(
+                        f"This machine has {tool} {here[tool]}. The archive is from {version}."
+                    )
             rules = archive.portable.pop(RULES, b"")
             if rules_kind(rules) != "portable":
                 raise SyncError("this archive holds a private repository")
@@ -519,8 +648,10 @@ class Engine:
                 result.written += part.written
                 result.left |= part.left
             if not dry_run:
+                self._confirm_written(result)
                 self.store.save()
                 self._report(result)
+                self._first_steps()
             return result
 
     def _leave(self, result, view: View, target: State, base: State, unit: Address, reason) -> None:
@@ -563,8 +694,14 @@ class Engine:
             for name in sorted(unknown_values(target, unit, view.values)[0]):
                 need.setdefault(name, []).append(label(unit))
         if need and self.interactive:
-            secretcli.fill(self.store, self.secrets, self.ask_hidden, self.say, need, self.vault)
+            # On a new machine, the portable pull runs before the vault has a file here.
+            vault = self.vault or self._private_tree().get(VAULT, b"")
+            here = secretcli.vault_file(self.store)
+            vault = self.vault or (here.read_bytes() if here.is_file() else vault)
+            secretcli.fill(self.store, self.secrets, self.ask_hidden, self.say, need, vault)
             view.values.secrets = self.secrets.all() | dict(view.values.secrets)
+        elif need:
+            secretcli.remember_missing(self.store, self.secrets, need)
 
     def _unready(self, view: View, target: State, unit: Address) -> str:
         secrets, variables = unknown_values(target, unit, view.values)
@@ -586,18 +723,30 @@ class Engine:
 
     def _refused(self, view: View, target: State, unit: Address) -> str:
         """Ask before code reaches this machine. `--yes` does not count here."""
-        if not unit_needs_approval(target, unit):
+        weaker = takes_guard_away(view.local.state, target, unit)
+        if not weaker and not unit_needs_approval(target, unit):
             return ""
         approved = self._json(self.approved_file)
         mark = digest(rendered(target, unit, view.values).encode())
-        if mark in approved.get(label(unit), []):
+        if not weaker and mark in approved.get(label(unit), []):
             return ""
         if not self.interactive:
-            return "can run code, and needs your approval in a terminal"
-        self.say(f"\n{label(unit)} can run code or change what an agent can do:")
-        self._lines(view.local.state if not view.report.scan_error else State(), target, unit)
+            text = "removes a limit" if weaker else "can run code"
+            return f"{text}, and needs your approval in a terminal"
+        text = (
+            "removes a limit or a check"
+            if weaker
+            else "can run code or change what an agent can do"
+        )
+        self.say(f"\n{label(unit)} {text}:")
+        old = view.local.state if not view.report.scan_error else State()
+        # A variable can hold a part of a command, so the question shows the real text.
+        shown = [as_shown(s, unit, view.values) for s in (old, target)]
+        self._lines(*shown, unit, whole=True)
         if not self._agrees("  Write it on this machine?"):
             return "not approved"
+        if target.get(unit) is MISSING and unit[1]:
+            return ""
         self._approve(label(unit), mark)
         return ""
 
@@ -696,9 +845,9 @@ class Engine:
             self.say("  The text is not valid JSON.")
             return None
 
-    def _write(self, view: View, target: State, base: State, wanted, result: Result) -> None:
+    def _write(self, view: View, writer: Writer, base: State, wanted, result: Result) -> None:
         files: dict[str, list[Address]] = {}
-        old = view.local.state
+        old, target = view.local.state, writer.target
         for unit in wanted:
             for file in {f for s in (old, target) for f, _ in s.under(unit)}:
                 if equal(old.get((file, unit[1])), target.get((file, unit[1]))):
@@ -711,7 +860,6 @@ class Engine:
         files_before = {self.synced_file.name: synced, "run": self.run.encode()}
         snapshot = Snapshot.begin(self.snapshots, files_before)
         copies = self._json(self.copies_file)
-        writer = Writer(self.machine, view.local, target, view.values)
         # A setting can name a script, so files come first. Deletions come last.
         order = sorted(files, key=lambda f: (target.get((f, ())) is MISSING, is_data(f), f))
         for file in order:
@@ -765,6 +913,9 @@ class Engine:
         servers = {server_id(name) for name in servers}
         for unit in wanted:
             for file, value in target.under(unit):
+                place = label((file, unit[1]))
+                for text in arriving(self.machine, self.store, file, unit[1], value):
+                    self.say(f"    {place}: {text}")
                 value = {unit[1][-1]: value} if unit[1] else value
                 for text in self._missing(file, value, servers):
                     self.say(f"    {file} needs {text}")
@@ -812,10 +963,13 @@ class Engine:
                 raise BehindError
             # Without a terminal nobody can agree to a warning, so it stops its item.
             levels = {Severity.BLOCK} if self.interactive else {Severity.BLOCK, Severity.WARN}
-            view = self.view(keep="remote", hold=lambda f: f.severity in levels)
+            view = self.view(
+                keep="remote", hold=lambda f: f.severity in levels and f.check not in ADVICE
+            )
             if view.report.scan_error:
                 raise SyncError(f"the secret scan is not complete: {view.report.scan_error}")
-            result = Result()
+            self._own_rules(view)
+            result = Result(left={a: view.local.held[a] for a in view.local.stopped})
             changed = units(view.merged.outgoing)
             self._plan("Changes in the repository:", view.remote.state, view.merged.state, changed)
             for area, reason in view.local.held.items():
@@ -826,6 +980,8 @@ class Engine:
             warnings = view.report.of(Severity.WARN)
             if self.interactive and warnings:
                 self.say(f"{len(warnings)} warnings. Details: aisync check")
+            old_copies = [] if self.private else self._old_copies(view, dry_run)
+            changed += [a for a in old_copies if a not in changed]
             extras = self._extras()
             if not changed and all(view.remote.tree.get(n) == c for n, c in extras.items()):
                 self.say("Nothing to push.")
@@ -838,10 +994,40 @@ class Engine:
                 if not self.interactive or not self._agrees("Is this correct?"):
                     raise Stopped("nothing changed, because the push deletes many items")
             self._confirm("Push this plan?", yes)
-            self._publish(view, changed, extras)
+            self._check(writing=True)  # the questions can take a long time
+            self._publish(view, changed, extras, old_copies)
             result.written = changed
             self.say(f"{len(changed)} changes pushed.")
             return result
+
+    def _account_areas(self, view: View) -> list[Address]:
+        """Items that belong to an account now. An earlier push can have sent them."""
+        areas = [a for a, reason in view.local.held.items() if reason == ACCOUNT]
+        return [*areas, *((c.item, c.key) for c in self.store.opted.choices)]
+
+    def _old_copies(self, view: View, dry_run: bool) -> list[Address]:
+        """Offer to delete the copy of an item that belongs to an account now."""
+        found = []
+        for area in self._account_areas(view):
+            decision = Decision(area[0], area[1], "old-copy", "")
+            if not any(True for _ in view.remote.state.under(area)):
+                continue
+            self.say(f"  the repository still has a copy from before: {label(area)}")
+            if dry_run or not self.interactive or self.store.accepts(decision):
+                continue
+            self.say("    Your other machines delete the item too. The git history keeps it.")
+            if self._agrees("    Delete the copy in the repository?"):
+                view.merged.state.take(State(), area)
+                found.append(area)
+            else:
+                self.store.accept(decision, shared=False)
+                self.store.save()
+        return found
+
+    def _committed(self) -> Tree:
+        return (
+            self.repository.tree(self.repository.remote_head) if self.repository.connected else {}
+        )
 
     def _extras(self) -> Tree:
         """Files of aisync itself in the repository."""
@@ -849,22 +1035,31 @@ class Engine:
         if self.private:
             tools = tool_versions(self.machine.which)
             profile = Profile(
-                self.store.machine_id, self.machine.os, tuple(self.store.local.roles), tools
+                self.store.machine_id,
+                self.machine.os,
+                tuple(self.store.local.roles),
+                tools,
+                tuple(p for p in COMMON if self.machine.which(p) is None),
             )
             extras[f"machines/{profile.id}.toml"] = profile.text()
             if (self.folder / VAULT).is_file():
                 extras[VAULT] = (self.folder / VAULT).read_bytes()
         return extras
 
-    def _publish(self, view: View, changed: list[Address], extras: Tree) -> None:
+    def _publish(
+        self, view: View, changed: list[Address], extras: Tree, purged: Sequence[Address] = ()
+    ) -> None:
         old_tree = dict(view.remote.tree)
-        tree = view.remote.update(view.merged.state)
+        view.remote.update(view.merged.state)
+        tree = view.remote.purge(purged)
         # A deleted binding can change a key map, so the rules come after the update.
         tree |= extras | {RULES: self._rules_text()}
-        self._last_check(old_tree, tree, view.values)
+        self._last_check(old_tree, tree, view)
         for secret in view.report.secrets:
-            if self.secrets.get(secret.name) != secret.value:
-                self.secrets.put(secret.name, secret.value, secret.purpose)
+            if self.secrets.get(secret.name) == secret.value:
+                continue
+            if not self.secrets.put(secret.name, secret.value, secret.purpose):
+                self.say(f"No keychain is available. {secret.name} is in a private file here.")
         self.store.save()
         try:
             self.repository.publish(tree, f"Update {len(changed)} items")
@@ -884,12 +1079,68 @@ class Engine:
                 mark = digest(rendered(view.local.state, unit, view.values).encode())
                 self._approve(label(unit), mark)
 
-    def _last_check(self, old: dict, new: dict, values: Values) -> None:
-        """No stored secret is in a file that the push sends."""
-        secrets = [v.encode() for v in values.secrets.values() if len(v) >= SHORTEST_ANYWHERE]
+    def _last_check(self, old: Tree, new: Tree, view: View) -> None:
+        """No stored secret and no marker is in a name or a file that leaves the machine.
+
+        The analysis reads the items. This reads the final files, which also hold the rules.
+        """
+        stored = view.values.secrets.values()
+        secrets = [v.encode() for v in stored if len(v) >= SHORTEST_ANYWHERE]
+        accepted = self._accepted_terms(view.report)
         for name, content in new.items():
-            if old.get(name) != content and any(s in content for s in secrets):
-                raise SyncError(f"{name} would hold a secret, so nothing was pushed")
+            if old.get(name) == content:
+                continue
+            if any(s in content or s in name.encode() for s in secrets):
+                raise SyncError(f"{name} would hold a secret, so nothing left this machine")
+            if self.private or view.side.private:
+                continue
+            before = self._terms(view.report, old.get(name, b""), name if name in old else "")
+            allowed = {t for file, terms in accepted.items() if file in name for t in terms}
+            if name == RULES:
+                allowed = set().union(*accepted.values())
+            found = self._terms(view.report, content, name) - before - allowed
+            if found:
+                kind = view.report.kinds[min(found)]
+                raise SyncError(
+                    f"{name} would hold a marker ({kind}), so nothing left this machine"
+                )
+
+    @staticmethod
+    def _terms(report: Report, content: bytes, *names: str) -> set[str]:
+        """The markers in a file and in its names."""
+        if report.pattern is None:
+            return set()
+        text = "\n".join([readable(content)[0] or "", *names, *map(_words, names)])
+        return {t.lower() for t in report.pattern.findall(text)}
+
+    def _accepted_terms(self, report: Report) -> dict[str, set[str]]:
+        result: dict[str, set[str]] = {"": set()}
+        for finding in report.accepted:
+            if finding.check == "marker":
+                terms = self._terms(report, b"", finding.evidence.partition("\n")[0])
+                result.setdefault(finding.item.file, set()).update(terms)
+        return result
+
+    def _own_rules(self, view: View) -> None:
+        """A rule that names an account stays on this machine, also if its item is gone."""
+        if self.private:
+            return
+        report, shared, local = view.report, self.store.shared, self.store.local
+        known = set().union(*self._accepted_terms(report).values())
+        known |= self._terms(report, self._committed().get(RULES, b""))
+
+        def bad(*texts: str) -> bool:
+            return bool(self._terms(report, b"", *texts) - known)
+
+        for name in ("accepted", "choices"):
+            rows = getattr(shared, name)
+            own = [r for r in rows if bad(r.item, *r.key)]
+            setattr(shared, name, [r for r in rows if r not in own])
+            getattr(local, name).extend(own)
+        for name, value in shared.variables.items():
+            if bad(value):
+                shared.variables[name] = ""
+                local.variables.setdefault(name, value)
 
     # Undo.
 
@@ -931,12 +1182,14 @@ class Engine:
 
     def _restore(self, snapshot: Snapshot, entry: dict) -> bool:
         path = Path(entry["path"])
-        if entry["after"] is None:
-            return True  # the write did not happen
+        if entry["after"] is None and fingerprint_of(path) == entry.get("before", ""):
+            return True  # the run ended before the write
         if entry["names"] and path.is_file():
             return self._restore_keys(snapshot, entry, path)
-        now = fingerprint_of(path)
-        if now != entry["after"] and not self._agrees(f"  {path} changed since. Replace it?"):
+        now, stopped = fingerprint_of(path), entry["after"] is None
+        if (stopped or now != entry["after"]) and not self._agrees(
+            f"  {path} changed since. Replace it?"
+        ):
             return False
         if entry["kind"] == "file":
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -972,8 +1225,9 @@ class Engine:
         return True
 
 
-_LOCAL = {"stays local on this machine", IN_PRIVATE}
+_LOCAL = {ACCOUNT, "stays local on this machine", IN_PRIVATE}
 _QUIET = {
+    ACCOUNT,
     IN_PRIVATE,
     "stays local on this machine",
     "never syncs from this machine",
@@ -995,12 +1249,27 @@ def view_addresses(merged: Merged, file: str, wanted: Iterable[Address]) -> Iter
             yield address
 
 
-def _text(value: Any) -> str:
+def _files(state: State, unit: Address) -> list[str]:
+    return [] if unit[1] else [file for file, _ in state.under(unit) if file in state.files]
+
+
+def _words(name: str) -> str:
+    return re.sub(r"[_\W]+", " ", name)
+
+
+def _clean(text: str) -> str:
+    return "\n".join(_printable(line) for line in text.split("\n"))
+
+
+def _text(value: Any, *, whole: bool = False) -> str:
     if value is MISSING:
         return ""
     if isinstance(value, Blob):
         if value.link:
             return f"link to {value.link}"
+        if value.text is None and whole:
+            # A shell also runs a script with a NUL byte or another encoding.
+            return value.content.decode("utf-8", "replace")
         return "(binary file)" if value.text is None else value.text
     return json.dumps(value, indent=2, ensure_ascii=False, default=str) + "\n"
 

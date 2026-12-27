@@ -13,7 +13,7 @@ from .documents import Document
 from .keys import KeyMap, map_data, read_bindings
 from .layers import Edit, apply_edit, layer_prefixes, merge, plan_edits
 from .machine import Machine
-from .policy import refusal
+from .policy import folded, refusal
 from .repository import Tree
 from .state import (
     MISSING,
@@ -23,11 +23,13 @@ from .state import (
     State,
     StateError,
     copy,
+    covers,
     equal,
     is_data,
     kind_of,
     lookup,
     read_document,
+    to_text,
 )
 from .store import Store
 
@@ -37,6 +39,10 @@ KEY_FILES = {
     "herdr/config.toml": "herdr",
     "herdr-app/keys.json": "herdr-app",
 }
+
+
+def _inside(areas: Sequence[Address], file: str) -> bool:
+    return any(not key and covers((area, ()), (file, ())) for area, key in areas)
 
 
 def key_system(machine: Machine) -> str:
@@ -83,6 +89,7 @@ class Remote:
         self.layers, self.place = layers, place
         self.prefixes = layers or layer_prefixes(machine.os, store.local.roles)
         self.refused: list[tuple[Address, str]] = []
+        self.skipped: dict[str, list[str]] = {}  # bindings that this system does not get
         self.state = self._effective()
 
     def _flags(self, prefix: str) -> dict:
@@ -113,7 +120,12 @@ class Remote:
         """The layers as this machine sees them. Only the base can need a key map."""
         plain = [merge([d.data]) for d in documents]
         if self.layers is None:
-            plain[0] = for_system(file, plain[0], key_system(self.machine), self._keymap(file))
+            system, keymap = key_system(self.machine), self._keymap(file)
+            if file in KEY_FILES and system != "macos":
+                _, skipped = map_data(KEY_FILES[file], key_shape(file, plain[0]), system, keymap)
+                if skipped:
+                    self.skipped[file] = skipped
+            plain[0] = for_system(file, plain[0], system, keymap)
         return plain
 
     def _effective(self) -> State:
@@ -140,7 +152,7 @@ class Remote:
     def _add(self, state: State, file: str, blob: Blob) -> None:
         reason = refusal((file, ()))
         if not reason and self.machine.os in ("macos", "windows"):
-            same_name = {f.lower(): f for f in state.files}.get(file.lower(), file)
+            same_name = {folded(f): f for f in state.files}.get(folded(file), file)
             reason = "" if same_name == file else f"differs from {same_name} only in case"
         if reason:
             self.refused.append(((file, ()), reason))
@@ -184,6 +196,33 @@ class Remote:
         for file in again.state.names() | new.names():
             if not equal(again.state.get((file, ())), new.get((file, ()))):
                 raise StateError(f"cannot store the change of {file} in the layers")
+        return self.tree
+
+    def purge(self, areas: Sequence[Address]) -> Tree:
+        """Remove areas from each layer, also from the layers of other machines."""
+        for name in list(self.tree):
+            parts = name.split("/")
+            start = 1 if parts[0] == "base" else 3
+            prefix, file = "/".join(parts[:start]), "/".join(parts[start:])
+            if not file:
+                continue
+            if file == FLAGS:
+                flags = self._flags(prefix)
+                gone = [f for f in (*flags["executable"], *flags["links"]) if _inside(areas, f)]
+                flags["executable"] = [f for f in flags["executable"] if f not in gone]
+                flags["links"] = {f: t for f, t in flags["links"].items() if f not in gone}
+                self._save_flags(prefix, flags)
+            elif _inside(areas, file):
+                del self.tree[name]
+            elif keys := [key for f, key in areas if f == file and key]:
+                state = State(data={file: copy(read_document(file, self.tree[name].decode()).data)})
+                before = copy(state.data[file])
+                for key in keys:
+                    state.put((file, key), MISSING)
+                if state.data.get(file) != before:
+                    del self.tree[name]
+                    if state.data.get(file):
+                        self.tree[name] = to_text(file, state.data[file]).encode()
         return self.tree
 
     def _write_blob(self, file: str, value: Any) -> None:

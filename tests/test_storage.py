@@ -19,6 +19,7 @@ from aisync.secretstore import SecretStore
 from aisync.store import Connection, Store, StoreError
 from aisync.sync import Engine, Stopped, SyncError
 
+SERVER = {"command": "node", "args": ["x"], "env": {"DB_TOKEN": "FAKE-value-0123456789"}}
 PASSWORD = "invented long password 1"
 MEMORY = "claude/projects/@home-work/memory"
 
@@ -178,7 +179,9 @@ def test_init_asks_for_the_account_and_pins_it(one, hub):
 
 def test_token_goes_to_git_in_the_environment(hub):
     values = GitHub("me").git_environment("https://github.com/me/x.git")
-    assert values["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraheader"
+    header = "http.https://github.com/me/x.git.extraheader"
+    assert values["GIT_CONFIG_KEY_0"] == values["GIT_CONFIG_KEY_1"] == header
+    assert values["GIT_CONFIG_VALUE_0"] == ""  # removes a header from the files of the user
     assert "token-me" not in str(values)  # it is encoded
     with pytest.raises(GitHubError, match="not signed in"):
         GitHub("nobody").token()
@@ -610,3 +613,50 @@ def test_connection_record(one):
     store = Store.open(one.machine)
     assert isinstance(store.connections["portable"], Connection)
     assert "me/ai-tools-config" not in (store.portable / "aisync.toml").read_text("utf-8")
+
+
+def test_the_first_pull_uses_the_vault(one, two, hub):
+    from aisync import secretcli, vault
+
+    one.write(".claude.json", {"mcpServers": {"db": SERVER}})
+    one.side().push(yes=True)
+    name = next(iter(one.side().secrets.all()))
+    file = secretcli.vault_file(Store.open(one.machine))
+    vault.save(file, {name: vault.Entry(SERVER["env"]["DB_TOKEN"])}, PASSWORD)
+    one.init("private")
+    vault.save(file, {name: vault.Entry(SERVER["env"]["DB_TOKEN"])}, PASSWORD)
+    one.side(True).push(yes=True)
+
+    two.init("private")  # connects both, but the vault has no file on this machine yet
+    assert not secretcli.vault_file(Store.open(two.machine)).exists()
+    assert not two.side().pull().left
+    assert two.json(".claude.json")["mcpServers"]["db"] == SERVER
+
+
+def test_fill_after_a_restore(alone, tmp_path):
+    from aisync import secretcli
+
+    alone.write(".claude.json", {"mcpServers": {"db": SERVER}})
+    archive = alone.side().export()
+    new = Real(tmp_path / "new", None)
+    new.answers = {"hidden": ""}
+    result = new.side().restore(archive)
+    assert "aisync secrets fill" in str(result.left)
+    store = Store.open(new.machine)
+    secrets = SecretStore(store.folder)
+    assert "claude/.claude.json > mcpServers > db" in str(secretcli.needed_names(store))
+    assert secretcli.fill(store, secrets, lambda prompt: "VALUE-1", new.said.append) == []
+    assert secretcli.needed_names(store) == {}
+    assert not new.side().restore(archive).left
+
+
+def test_a_stop_during_init_deletes_nothing(one, two, hub, monkeypatch):
+    """The record of the last sync must not stay next to a new and empty clone."""
+    one.side().push(yes=True)
+    store = Store.open(one.machine)
+    record = store.folder / "synced.json"
+    assert record.is_file()
+    monkeypatch.setattr(Path, "rename", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        one.init(**{"Name of the repository": "another-config"})
+    assert not record.exists()

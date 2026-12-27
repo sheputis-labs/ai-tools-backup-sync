@@ -317,7 +317,8 @@ def test_backup_and_restore_on_a_new_machine(mac, tmp_path):
     store, said = Store.open(mac), []
     ask = prompts("short", PASSWORD, "different", PASSWORD, PASSWORD)
     values = {"A": "VALUE-A", "B": "VALUE-B"}
-    assert secretcli.backup(store, values, {"A": "use"}, ask, prompts("y", "n"), said.append)
+    answers = prompts("y", "n", "n", "n")  # each refusal offers a generated passphrase again
+    assert secretcli.backup(store, values, {"A": "use"}, ask, answers, said.append)
     file = secretcli.vault_file(store)
     before = file.read_bytes()
     assert secretcli.backup(store, values, {}, prompts(PASSWORD), prompts(), said.append)

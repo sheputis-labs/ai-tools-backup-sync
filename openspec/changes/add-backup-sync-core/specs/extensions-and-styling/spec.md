@@ -27,7 +27,7 @@ The system SHALL sync the marketplace source, the plugin name, and the enabled o
 
 #### Scenario: Plugin for one operating system
 - **WHEN** a plugin needs a program that does not exist on the target
-- **THEN** the system warns and offers a rule for the operating system
+- **THEN** the system warns, and the user can send the plugin only to the other systems
 
 ### Requirement: Plugin configuration
 The system SHALL sync plugin options that are not secret. It SHALL use the secret rules for sensitive options.
@@ -41,7 +41,7 @@ The system SHALL sync plugin options that are not secret. It SHALL use the secre
 - **THEN** the system does not read the value, and the analysis names the option and the command that sets it
 
 ### Requirement: Self-made plugins and mods
-The system SHALL find plugins and mods that exist only on this machine and SHALL offer to sync their source files. It MUST NOT include build output, dependencies, or test caches.
+The system SHALL find plugins and mods that exist only on this machine and SHALL offer to sync their source files. It MUST NOT include dependencies, test caches, or build output that no file of the plugin names. A plugin with a damaged manifest MUST NOT count as deleted.
 
 #### Scenario: Local Claude Code mod
 - **WHEN** a mod exists in `~/.claude/dev-mods` and in no marketplace
@@ -56,7 +56,7 @@ The system SHALL find plugins and mods that exist only on this machine and SHALL
 - **THEN** the system offers to include the folder, and does not write the old path on the target
 
 ### Requirement: Styling
-The system SHALL sync Claude Code themes, output styles, and the status line. It SHALL sync Herdr themes, changed layouts, icons, sounds, and font and color settings. It SHALL include each file that a styling item names.
+The system SHALL sync Claude Code themes, output styles, and the status line. It SHALL sync Herdr themes, changed layouts, icons, sounds, and font and color settings. It SHALL include each file in the tool folder that a styling item names. For a file outside the tool folder, it SHALL ask the user first.
 
 #### Scenario: Theme and layout
 - **WHEN** the user has a custom Herdr theme and a layout that uses it
@@ -64,7 +64,7 @@ The system SHALL sync Claude Code themes, output styles, and the status line. It
 
 #### Scenario: Custom sound
 - **WHEN** a Herdr setting names a sound file outside the Herdr folder
-- **THEN** the system includes the file and changes the path for the target
+- **THEN** the system asks the user, and then includes the file and changes the path for the target
 
 #### Scenario: Another file at the same place
 - **WHEN** the target has a different file at the place of a file outside the tool folder

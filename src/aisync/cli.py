@@ -27,7 +27,7 @@ from .secretcli import NoTerminal
 from .secretstore import SecretStore, SecretStoreError, system_keychain
 from .snapshots import SnapshotError
 from .state import StateError
-from .store import Profile, Store, StoreError, state_folder
+from .store import Store, StoreError, state_folder
 from .sync import Engine, SyncError
 from .variables import VariableError
 from .vault import VaultError
@@ -78,11 +78,7 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--target", choices=(*SYSTEMS, "wsl"), help="check one operating system")
     for command in (inventory, check):
         command.add_argument("--json", action="store_true", help="print JSON")
-    add(
-        "status",
-        lambda args: _engine().status() or 0,
-        "show local, remote, and conflicting changes",
-    )
+    add("status", show_status, "show local, remote, and conflicting changes")
     diff = add("diff", show_diff, "show the changes in portable form")
     diff.add_argument("item", nargs="?", default="")
     for name, text in (
@@ -237,8 +233,10 @@ def run_opt_in(args: argparse.Namespace) -> int:
 def run_role(args: argparse.Namespace) -> int:
     store = Store.open(_machine())
     if args.name:
-        store.add_role(args.name)
-        store.save()
+        with _engine().lock():
+            store = Store.open(_machine())
+            store.add_role(args.name)
+            store.save()
     print("Roles of this machine: " + (", ".join(store.local.roles) or "none"))
     return 0
 
@@ -248,10 +246,11 @@ def run_export(args: argparse.Namespace) -> int:
     if file.exists():
         raise StoreError(f"{file} exists already")
     _ask_hosts(_machine())
-    content = _engine().export(full=args.full, with_secrets=args.with_secrets)
+    engine = _engine()
+    content = engine.export(full=args.full, with_secrets=args.with_secrets)
     write_private(file, content)
     print(f"{file}: {len(content)} bytes")
-    return 0
+    return 1 if engine.stopped else 0
 
 
 def run_restore(args: argparse.Namespace) -> int:
@@ -319,10 +318,7 @@ def show_check(args: argparse.Namespace) -> int:
     if args.target:
         report = analyze(machine, store, (args.target,), known=known)
     else:
-        folder = store.private / "machines"
-        profiles = [Profile.load(f) for f in sorted(folder.glob("*.toml"))]
-        profiles = [p for p in profiles if p.id != store.machine_id]
-        report = analyze(machine, store, SYSTEMS, profiles, known=known)
+        report = analyze(machine, store, SYSTEMS, store.profiles(), known=known)
     if args.json:
         print(json.dumps(_report_data(report), indent=2))
     else:
@@ -367,8 +363,10 @@ def run_resolve(_: argparse.Namespace) -> int:
     machine = _machine()
     _ask_hosts(machine)
     print()
-    store = Store.open(machine)
-    _print_report(resolve(machine, store, secrets=_secret_store(store)))
+    with _engine().lock():
+        store = Store.open(machine)
+        report = resolve(machine, store, secrets=_secret_store(store))
+    _print_report(report)
     return 0
 
 
@@ -397,23 +395,25 @@ def run_secrets(args: argparse.Namespace) -> int:
 
 def run_classify(args: argparse.Namespace) -> int:
     machine = _machine()
-    store = Store.open(machine)
-    item = _find(machine, store, args.item)
-    store.choose(item, SyncClass(args.cls))
-    store.save()
+    with _engine().lock():
+        store = Store.open(machine)
+        item = _find(machine, store, args.item)
+        store.choose(item, SyncClass(args.cls))
+        store.save()
     print(f"{item.place}: {args.cls}")
     return 0
 
 
 def run_marker(_: argparse.Namespace) -> int:
     """The term comes from a prompt, so that it does not stay in the shell history."""
-    store = Store.open(_machine())
     term = input("Term, for example a client name: ").strip()
     if len(term) < SHORTEST:
         raise StoreError(f"a term needs at least {SHORTEST} characters")
-    if term.lower() not in (m.lower() for m in store.markers):
-        store.markers.append(term)
-        store.save()
+    with _engine().lock():
+        store = Store.open(_machine())
+        if term.lower() not in (m.lower() for m in store.markers):
+            store.markers.append(term)
+            store.save()
     print(f"{len(store.markers)} of your own terms are stored on this machine")
     return 0
 

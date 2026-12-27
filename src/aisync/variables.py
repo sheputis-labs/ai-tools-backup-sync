@@ -45,6 +45,12 @@ def check_name(name: str) -> None:
         raise VariableError(f"not a valid variable name: {name}")
 
 
+def check_value(name: str, value: str) -> None:
+    """A folder becomes a part of commands, so it must not end a quoted text."""
+    if re.search(r"[\"'`$;&|<>*?\x00-\x1f\x7f]", value) or not value.isprintable():
+        raise VariableError(f"the folder for {name} has a character that a shell can run")
+
+
 class Variables:
     def __init__(self, values: Mapping[str, str], *, windows: bool = False):
         self.windows = windows
@@ -69,6 +75,7 @@ class Variables:
         }
         for name, value in (extra or {}).items():
             check_name(name)
+            check_value(name, value)
             values[name] = str(machine.expand(value))
         return cls(values, windows=machine.os == "windows")
 
@@ -141,7 +148,12 @@ class Variables:
 
 def without_tokens(text: str) -> str:
     """Portable text for a scan. Each token becomes a mark that is not a path."""
-    return _TOKEN.sub("\N{REPLACEMENT CHARACTER}", text)
+
+    def mark(match: re.Match[str]) -> str:
+        rest = match[1].partition("/")[2] if match[1].startswith("back:") else ""
+        return "\N{REPLACEMENT CHARACTER}" + (f"/{rest}" if rest else "")
+
+    return _TOKEN.sub(mark, text)
 
 
 def map_strings(value: Any, change) -> Any:

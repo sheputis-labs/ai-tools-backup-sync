@@ -36,14 +36,14 @@ If no last synced version exists and the machine has its own configuration, the 
 - **THEN** the system offers local, remote, or a merged result
 
 ### Requirement: Deletions
-The system SHALL spread a deletion only if the last synced version holds the item. If a push deletes more than 5 items, or if the whole folder of a tool is missing, the system SHALL stop and ask.
+The system SHALL spread a deletion only if the last synced version holds the item. If a push deletes more than 5 items, the system SHALL stop and ask. If the whole folder of a tool is missing, the system SHALL delete nothing for this tool and SHALL propose a pull. A file that the system cannot read, or that a broken configuration file named, MUST NOT count as deleted. A pull MUST NOT delete a file outside the tool folder, or the source folder of a plugin.
 
 #### Scenario: Missing folder
 - **WHEN** `~/.claude` does not exist and the user runs a push
 - **THEN** the system does not delete the items in the repository, and it proposes a pull
 
 ### Requirement: Approval for executable content
-A pull or restore SHALL show each new or changed executable item and SHALL ask for approval before it writes the item. Executable items SHALL include hooks, status line commands, MCP server commands, command helpers, plugin sources, Herdr mods and commands, scripts in skills, and changes to permission rules.
+A pull or restore SHALL show each new or changed executable item and SHALL ask for approval before it writes the item. Executable items SHALL include hooks, status line commands, MCP server commands, command helpers, plugin sources, Herdr mods and commands, scripts in skills, and changes to permission rules. The question SHALL show the complete change with the values of the path variables. A change that removes a permission rule, a hook, or another limit SHALL need approval each time.
 
 #### Scenario: Changed hook
 - **WHEN** a pull brings a hook with a new command
@@ -65,7 +65,7 @@ The system SHALL take a snapshot of each live file before it changes the file. I
 - **THEN** each changed file has its old content, and files that the pull created are gone
 
 ### Requirement: Safe writes
-The system SHALL write each file in one atomic step and keep its permissions. It SHALL allow one run at a time. If a live file changed after the system read it, the system MUST NOT overwrite it.
+The system SHALL write each file in one atomic step and keep its permissions. It SHALL allow one run at a time. If a live file changed after the system read it, the system MUST NOT overwrite it. If something that the comparison did not see is at the place of a new file, the system MUST NOT overwrite it.
 
 #### Scenario: Tool writes during a pull
 - **WHEN** Claude Code changes `settings.json` between the read and the write

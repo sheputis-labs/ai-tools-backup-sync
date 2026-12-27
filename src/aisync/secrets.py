@@ -22,8 +22,12 @@ from .variables import PREFIX, Variables, map_strings
 SHORTEST_ANYWHERE = 8  # a shorter value is replaced only at its own place
 _NAME = re.compile(
     r"token|secret|passw(?:or)?d|passphrase|api[_-]?key|credential|authorization|private[_-]?key"
-    r"|access[_-]?key|(?:^|[_-])(?:auth|pat|pwd)(?:$|[_-])",
+    r"|access[_-]?key|encryption|signing|(?:^|[_-])(?:auth|pat|pwd|pass|key|salt|pin)(?:$|[_-])",
     re.I,
+)
+_TOP_FOLDERS = (
+    "Users|home|usr|opt|etc|tmp|var|bin|sbin|private|Library|Applications|System|Volumes|mnt"
+    "|srv|root|run|dev|nix|data|app"
 )
 _HARMLESS_HEADERS = {"accept", "content-type", "user-agent", "accept-language", "cache-control"}
 _REFERENCE = re.compile(r"\$(?:\{[^}]*\}|\w+)|%\w+%|\$env:\w+")
@@ -83,8 +87,9 @@ def _harmless(value: str) -> bool:
     if _URL_USER.search(value) or _URL_QUERY.search(value):
         return False
     return bool(
-        re.fullmatch(r"(?i)true|false|yes|no|on|off|\d{1,6}|[a-z][a-z0-9.-]{0,11}", value)
-        or re.match(r"(?:https?://|[~./]|[A-Za-z]:[\\/])", value)
+        re.fullmatch(r"(?i)true|false|yes|no|on|off|\d{1,6}|[a-z][a-z.-]{0,11}", value)
+        or re.match(r"(?:https?://|~/|\.{1,2}/|[A-Za-z]:[\\/])", value)
+        or re.match(rf"/(?:{_TOP_FOLDERS})(?:/|$)", value)
     )
 
 
@@ -299,6 +304,11 @@ def scan_items(
             if not accepted(item, value):
                 found.append(Secret(secret_name(piece.key), item, piece.key, value, source))
     _capture(result, groups, variables, known, _named(found, groups, known.values))
+    stored = [v for v in known.values.values() if len(v) >= SHORTEST_ANYWHERE]
+    for piece in (p for _, pieces in groups for p in pieces if p.raw):
+        for value in (v for v in stored if v in piece.text):
+            line = piece.text.count("\n", 0, piece.text.index(value)) + 1
+            result.in_text.append((piece, line, "stored secret", value))
     if scan is None:
         result.error = "gitleaks is not installed"
         return result
@@ -344,6 +354,9 @@ def _capture(result: Scan, groups, variables, known, secrets: list[Secret]) -> N
         places.setdefault((secret.item.file, secret.key), {})[secret.name] = secret.value
     for item, pieces in groups:
         for piece in pieces:
+            if piece.raw:
+                result.portable.append((piece, piece.text))
+                continue
             own = places.get((item.file, piece.key), {}) if piece.structured else {}
             try:
                 text = capture_piece(piece.text, variables, known, own)

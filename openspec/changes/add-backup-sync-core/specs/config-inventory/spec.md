@@ -12,7 +12,7 @@ The system SHALL find the user-level configuration items of each installed tool.
 - **THEN** the inventory lists the Claude Code items and shows Herdr as not installed
 
 ### Requirement: Sync class for each item
-The system SHALL give each item one class: `sync`, `machine`, `account`, `ask`, `reinstall`, or `never`. For JSON and TOML files, the class SHALL apply to single keys. The user SHALL be able to change a class, except for the class `never` on credentials.
+The system SHALL give each item one class: `sync`, `machine`, `account`, `ask`, `reinstall`, or `never`. For JSON and TOML files, the class SHALL apply to single keys. The user SHALL be able to change a class, except for the class `never`.
 
 #### Scenario: One file with two classes
 - **WHEN** `~/.claude.json` holds `mcpServers` and account data
@@ -30,7 +30,7 @@ An unknown file or key SHALL get the class `ask`. The system MUST NOT push it be
 - **THEN** `aisync status` lists the key as undecided and a push leaves it out
 
 ### Requirement: Content owned by another program
-The system SHALL detect content that another program manages and SHALL give it the class `reinstall`. After a pull, it SHALL show the install command for each missing item.
+The system SHALL detect content that another program manages and SHALL give it the class `reinstall`. After the first pull, it SHALL show the install command for a missing item.
 
 #### Scenario: Herdr hook in Claude settings
 - **WHEN** `settings.json` holds the hook entry that Herdr installed
@@ -44,7 +44,7 @@ The system SHALL leave out a file that a tool shipped and the user did not chang
 - **THEN** the inventory leaves the mod out
 
 ### Requirement: Linked and referenced files
-The system SHALL follow `@` imports in instruction files and script paths in settings. It SHALL store a symlink between two managed items as a link. If the target machine does not support symlinks, the system SHALL write a copy.
+The system SHALL follow `@` imports in `CLAUDE.md` and in rule files, and script paths in settings. It SHALL store a symlink between two managed items as a link. If the target machine does not support symlinks, the system SHALL write a copy of a linked file. A link whose target does not sync SHALL be a finding.
 
 #### Scenario: Status line script
 - **WHEN** `statusLine.command` names a script in the Claude folder

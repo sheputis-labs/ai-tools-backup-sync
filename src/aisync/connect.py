@@ -155,12 +155,13 @@ class Connector:
                 if (folder / name).is_file():
                     (fresh / name).parent.mkdir(exist_ok=True)
                     shutil.copy2(folder / name, fresh / name)
+            # The record of the last sync belongs to the old repository. With a new and empty
+            # one, it would look like a deletion of everything.
+            (self.store.folder / SYNCED[kind]).unlink(missing_ok=True)
             remove_folder(folder)
             fresh.rename(folder)
         finally:
             remove_folder(fresh)
-        # The record of the last sync belongs to the old repository.
-        (self.store.folder / SYNCED[kind]).unlink(missing_ok=True)
         self.store.connections[kind] = connection
         self.store.save()
 

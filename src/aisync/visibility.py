@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,8 @@ from .private import write_private
 HOSTS = {"github.com", "gitlab.com", "bitbucket.org", "codeberg.org"}
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
 _URL = re.compile(
-    r"(?:https://|ssh://git@|git@)(?P<host>[\w.-]+)[:/](?P<path>[\w./~-]+?)(?:\.git)?/?"
+    r"(?:(?:https://|ssh://git@)(?P<host>[\w.-]+)/|git@(?P<short>[\w.-]+):)"
+    r"(?P<path>[\w./~-]+?)(?:\.git)?/?"
 )
 _NO_ACCESS = re.compile(
     rb"could not read Username|Authentication failed|not found|terminal prompts disabled"
@@ -29,6 +30,7 @@ _NO_ACCESS = re.compile(
     re.I,
 )
 Ask = Callable[[str], bool | None]
+LONGEST = timedelta(days=30)  # an old answer without a new one does not count
 
 
 def address(source: object) -> str:
@@ -42,9 +44,10 @@ def address(source: object) -> str:
     if source.get("source") != "git":
         return ""
     match = _URL.fullmatch(str(source.get("url", "")))
-    if not match or match["host"].lower() not in HOSTS or ".." in match["path"]:
+    host = (match["host"] or match["short"]).lower() if match else ""
+    if host not in HOSTS or ".." in match["path"]:
         return ""
-    return f"https://{match['host'].lower()}/{match['path']}"
+    return f"https://{host}/{match['path']}"
 
 
 def ask_host(url: str) -> bool | None:
@@ -80,7 +83,10 @@ class PublicList:
             self.checked = {}
 
     def __call__(self, url: str) -> bool:
-        return url in self.checked
+        try:
+            return date.today() - date.fromisoformat(self.checked[url]) <= LONGEST
+        except (KeyError, ValueError):
+            return False
 
     def refresh(self, urls: Iterable[str], ask: Ask | None = None) -> None:
         """Ask again one time each day. Without an answer, the last answer stays."""

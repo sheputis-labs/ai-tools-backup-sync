@@ -6,11 +6,14 @@ import os
 import shutil
 import stat
 import tempfile
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from . import extensions
 from .analysis import Report
 from .content import files_of, value_of
 from .documents import DocumentError, load, parse
@@ -19,6 +22,7 @@ from .herdr import UNCHANGED, app_key_changes
 from .inventory import collect, locate
 from .machine import Machine
 from .model import Item, SyncClass
+from .policy import refusal
 from .portable import RoundTripError, same
 from .private import restrict
 from .secrets import MissingSecrets, Placeholders, capture_item, capture_piece
@@ -43,13 +47,17 @@ from .variables import MissingVariables, Variables, map_strings
 
 OTHER_MACHINES = "is not for this machine"
 ALWAYS_HOLD = {"syntax", "round-trip", "secret"}
+ACCOUNT = "belongs to an account or a client, so it stays on this machine"
 _NOTES = {
     SyncClass.ASK: "has no class yet. Run: aisync resolve",
-    SyncClass.ACCOUNT: "stays local on this machine",
+    SyncClass.ACCOUNT: ACCOUNT,
     SyncClass.MACHINE: "stays local on this machine",
     SyncClass.REINSTALL: "is installed by its own program",
     SyncClass.NEVER: "never syncs from this machine",
 }
+
+
+IN_THE_WAY = "another file is at this place. Move it away, then pull again"
 
 
 class WriteError(RuntimeError):
@@ -63,6 +71,9 @@ class Local:
     missing: set[str] = field(default_factory=set)  # tools without a folder
     seen: dict[Path, str] = field(default_factory=dict)  # hash of each file at the read
     own_hooks: dict[str, list] = field(default_factory=dict)  # live hooks that do not sync
+    default: set[str] = field(default_factory=set)  # files that the tool itself supplies
+    broken: set[str] = field(default_factory=set)  # tools with a file that does not parse
+    stopped: set[Address] = field(default_factory=set)  # held by a problem, not by a class
 
     def reason(self, address: Address) -> str | None:
         for area, text in self.held.items():
@@ -119,6 +130,7 @@ def capture(
     stopped = {f.item.place: f.message for f in report.findings if hold(f)}
     if any(hold(f) for f in report.findings if f.check == "keys" and f.item.tool == "herdr"):
         local.held["herdr/config.toml", ("keys",)] = "has a key binding problem"
+        local.stopped.add(("herdr/config.toml", ("keys",)))
     reader = _Reader(machine, report, values, local, known_flags)
     for tool, group in collect(machine).items():
         if group is None:
@@ -159,7 +171,10 @@ def _one(
         return
     if item.error:
         local.held[item.file, ()] = item.error
+        local.stopped.add((item.file, ()))
+        local.broken.add(item.tool)
     elif item.cls is SyncClass.NEVER and item.note == UNCHANGED:
+        local.default.add(item.file)
         return  # the default of Herdr, so a version from the repository can replace it
     elif not side.mine(item):
         if hook:
@@ -170,14 +185,18 @@ def _one(
         local.held[reader.portable(address)] = OTHER_MACHINES
     elif item.place in stopped:
         local.held[reader.portable(address)] = stopped[item.place]
+        local.stopped.add(reader.portable(address))
     elif Path(item.path).is_absolute():
         local.held[address] = "is outside the home folder"
+    elif not item.path.startswith(extensions.AREA) and refusal(address):
+        local.held[reader.portable(address)] = refusal(address)
     else:
         try:
             reader.read(item)
         except (RoundTripError, DocumentError, OSError) as error:
             text = str(error) if not isinstance(error, OSError) else "cannot read the file"
             local.held[reader.portable(address)] = text
+            local.stopped.add(reader.portable(address))
 
 
 class _Reader:
@@ -222,6 +241,8 @@ class _Reader:
             for name, path in files_of(self.machine, item):
                 self.see(path)
                 place = f"{item.file}/{name}" if name else item.file
+                if reason := refusal((place, ())):
+                    raise RoundTripError(f"{name or item.path} {reason}")
                 state.files[place] = self.blob(place, path)
 
     def document(self, item: Item, file: Path) -> Any:
@@ -296,9 +317,16 @@ class Write:
 class Writer:
     def __init__(self, machine: Machine, local: Local, target: State, values: Values):
         self.machine, self.local, self.target, self.values = machine, local, target, values
+        # One folder for each plugin. A search for each file can find another copy between
+        # two writes.
+        self.plugins = extensions.find(machine).folders
 
     def path(self, file: str) -> Path:
         tool, _, path = file.partition("/")
+        if path.startswith(extensions.AREA + "/"):
+            _, name, *rest = path.split("/")
+            managed = extensions.claude_folder(self.machine) / extensions.FOLDER / name
+            return self.plugins.get(name, managed).joinpath(*rest)
         place = locate(self.machine, Item(tool, path, SyncClass.SYNC))
         # A shared file can be a link to a dotfiles folder. The link stays.
         return Path(os.path.realpath(place)) if file in SHARED_FILES else place
@@ -321,6 +349,32 @@ class Writer:
         build(path.read_bytes() if path.is_file() else None)  # find each problem now
         return Write(file, path, build, private=private, expected=expected, shared=names)
 
+    def source_of_plugin(self, unit: Address) -> str:
+        """A pull must not delete the folder where the user develops a plugin."""
+        _, area, *rest = unit[0].split("/")
+        if area != extensions.AREA or any(True for _ in self.target.under(unit)):
+            return ""
+        folder = self.plugins.get(rest[0])
+        if folder and folder.parent != extensions.claude_folder(self.machine) / extensions.FOLDER:
+            return "is gone from the repository. This machine has its source, so delete it by hand"
+        return ""
+
+    def in_the_way(self, file: str) -> bool:
+        """True if something is at this place that the comparison did not see. That can be a
+        name in another case, a link, or a file that does not sync."""
+        blob, path = self.target.files.get(file), self.path(file)
+        if blob is None or file in self.local.state.files or not os.path.lexists(path):
+            return False
+        if any(file == d or file.startswith(d + "/") for d in self.local.default):
+            return False
+        if blob.link or path.is_symlink() or not path.is_file():
+            return True
+        text = blob.text
+        with suppress(MissingSecrets, MissingVariables):
+            content = blob.content if text is None else self.values.render(text).encode()
+            return path.read_bytes().replace(b"\r\n", b"\n") != content.replace(b"\r\n", b"\n")
+        return True
+
     def _check_parents(self, file: str, path: Path) -> None:
         if file.split("/")[1] == "~" or file in SHARED_FILES:
             return
@@ -339,13 +393,10 @@ class Writer:
             return Write(file, path, lambda _: None, expected=expected)
         if blob.link:
             return Write(file, path, None, link=self.values.render(blob.link), expected=expected)
-        new = file.split("/")[1] == "~" and self.local.state.get((file, ())) is MISSING
+        if self.in_the_way(file):
+            raise WriteError(IN_THE_WAY)
         text = blob.text
         content = blob.content if text is None else self.values.render(text).encode()
-
-        if new and path.is_file() and path.read_bytes().replace(b"\r\n", b"\n") != content:
-            # Nothing on this machine names the file yet, so the plan did not show its content.
-            raise WriteError("another file is at this place. Move it away, then pull again")
 
         def build(old: bytes | None) -> bytes:
             crlf = old is not None and b"\r\n" in old and not content.startswith(b"#!")
@@ -436,7 +487,7 @@ def execute(write: Write, snapshot: Snapshot, copies: dict[str, str]) -> None:
         if not write.shared and fingerprint_of(path) != write.expected:
             raise WriteError("the file changed during the pull. Run the pull again")
         old = path.read_bytes() if path.is_file() else None
-        snapshot.record(path, write.shared)
+        snapshot.record(path, write.shared, fingerprint_of(path))
         made = [p for p in (path.parent, *path.parent.parents) if not p.exists()]
         if write.build is None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -491,9 +542,8 @@ def _link(write: Write, copies: dict[str, str]) -> None:
         copies.pop(write.file, None)
     except OSError:
         if not source.is_file():
-            raise WriteError(
-                "this system does not allow links, and the target is no file"
-            ) from None
+            kind = "the target is a folder" if source.is_dir() else "the target does not exist"
+            raise WriteError(f"this system does not allow links, and {kind}") from None
         shutil.copyfile(source, path)
         copies[write.file] = write.link
 
@@ -538,6 +588,43 @@ def unknown_values(state: State, area: Address, values: Values) -> tuple[set[str
 
 def always_hold(finding: Any) -> bool:
     return finding.severity is Severity.BLOCK and finding.check in ALWAYS_HOLD
+
+
+def still_there(path: Path, top: Path) -> bool:
+    """True if exactly this name exists. An error other than `not found` counts as yes."""
+    try:
+        path.lstat()
+        while path != top and path != path.parent:
+            names = {unicodedata.normalize("NFC", n) for n in os.listdir(path.parent)}
+            if unicodedata.normalize("NFC", path.name) not in names:
+                return False  # the disk finds a name in another case too
+            path = path.parent
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def as_shown(state: State, area: Address, values: Values) -> State:
+    """The real folders in place of the variables. Secrets stay names."""
+
+    def render(text: str) -> str:
+        try:
+            return values.variables.render(text)
+        except MissingVariables:
+            return text
+
+    result = State()
+    for file, value in state.under(area):
+        if isinstance(value, Blob):
+            text = value.text
+            content = value.content if text is None else render(text).encode()
+            value = Blob(content, value.executable, render(value.link))
+        else:
+            value = map_strings(value, render)
+        result.put((file, area[1]), value)
+    return result
 
 
 def rendered(state: State, area: Address, values: Values) -> str:

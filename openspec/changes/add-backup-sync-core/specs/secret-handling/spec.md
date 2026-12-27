@@ -23,7 +23,7 @@ The system SHALL replace each secret with a named placeholder. It SHALL keep the
 - **THEN** the next push updates the local value and the placeholder stays the same
 
 ### Requirement: Prompt for missing values
-During a pull or restore, the system SHALL ask for each secret that has no local value and no vault value. The prompt SHALL show the name, the purpose, and the items that need it. The input MUST be hidden. The user SHALL be able to skip a value.
+During a pull or restore, the system SHALL ask for each secret that has no local value and no vault value. The prompt SHALL show the name and the items that need it, and the purpose if this machine knows it. The input MUST be hidden. The user SHALL be able to skip a value.
 
 #### Scenario: New machine without a vault
 - **WHEN** a restore needs 2 secrets and no vault exists
@@ -82,7 +82,7 @@ If the vault changed on two machines, the system SHALL decrypt both versions aft
 - **THEN** the merged vault holds both
 
 ### Requirement: Sign-in credentials stay out
-The system MUST NOT put sign-in credentials of a tool in the repository, the vault, or an archive. After a pull, it SHALL list the tools that need a sign-in.
+The system MUST NOT put sign-in credentials of a tool in the repository, the vault, or an archive. After the first pull and after a restore, it SHALL list the tools that need a sign-in.
 
 #### Scenario: Claude Code sign-in
 - **WHEN** the user restores on a new machine

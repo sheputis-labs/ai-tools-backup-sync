@@ -48,9 +48,11 @@ class Snapshot:
         text = json.dumps(self.entries, ensure_ascii=False, indent=1)
         write_private(self.folder / "manifest.json", text.encode())
 
-    def record(self, path: Path, names: tuple[str, ...] = ()) -> None:
-        """`names` limits the copy to these top-level keys, for a file with account data."""
+    def record(self, path: Path, names: tuple[str, ...] = (), before: str = "") -> None:
+        """`names` limits the copy to these top-level keys, for a file with account data.
+        `before` is the hash of the old content."""
         entry = {"path": str(path), "kind": "absent", "after": None, "names": list(names)}
+        entry["before"] = before
         if path.is_symlink():
             entry |= {"kind": "link", "link": os.readlink(path)}
         elif path.is_file():

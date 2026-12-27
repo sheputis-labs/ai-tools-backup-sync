@@ -8,6 +8,7 @@ from .inventory import collect
 from .keycheck import tool_bindings
 from .keys import propose
 from .machine import Machine
+from .markers import collect_markers, marker_pattern
 from .model import Item, SyncClass
 from .secrets import Scanner, check_secret_name
 from .secretstore import SecretStore
@@ -112,7 +113,7 @@ def _finding(machine: Machine, store: Store, finding: Finding, ask, say) -> None
         cls = SyncClass.MACHINE if answer == "m" else SyncClass.ACCOUNT
         store.choose(finding.item, cls)
     elif answer == "v":
-        _variable(store, finding, ask, say)
+        _variable(machine, store, finding, ask, say)
 
 
 def _secret(store: Store, secrets: SecretStore, finding: Finding, ask, say) -> None:
@@ -152,12 +153,16 @@ def _keymap(machine: Machine, store: Store, finding: Finding, ask, say) -> None:
         store.confirm(keymap)
 
 
-def _variable(store: Store, finding: Finding, ask, say) -> None:
+def _variable(machine: Machine, store: Store, finding: Finding, ask, say) -> None:
     folder = ask("  Folder that the variable stands for: ").strip().rstrip("/\\")
     if not folder or not finding.evidence.startswith(folder):
         say("  The path does not start with this folder. Nothing changed.")
         return
     name = ask("  Name of the variable: ").strip()
+    pattern = marker_pattern(collect_markers(machine, store.markers))
+    if pattern and pattern.search(name.replace("_", " ")):
+        say("  The name goes to the repository, and it holds one of your markers.")
+        return
     try:
         store.set_variable(name, folder)
     except (StoreError, VariableError) as error:

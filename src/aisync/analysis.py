@@ -1,15 +1,20 @@
 """Run the checks on the items that a push would send."""
 
+import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
 
 from . import checks, extensions
-from .content import Piece, files_of, left_out, pieces, value_of
+from .adapter import load_adapter
+from .content import Piece, files_of, left_out, names_of, pieces, strings, value_of
 from .extensions import read_json
 from .findings import SYSTEMS, Finding, Severity
-from .herdr import app_fonts
+from .herdr import KNOWN_SETTINGS, app_fonts
 from .inventory import collect, locate
 from .keycheck import key_findings
 from .machine import Machine
@@ -17,6 +22,7 @@ from .markers import collect_markers, marker_pattern
 from .model import Item, SyncClass
 from .secrets import Placeholders, Scan, Scanner, Secret, gitleaks, masked, scan_items
 from .shell import commands_of
+from .state import Blob
 from .store import Decision, Profile, Store, fingerprint
 from .variables import Variables
 
@@ -29,6 +35,8 @@ class Report:
     local_only: list[Item] = field(default_factory=list)
     checked: int = 0
     secrets: list[Secret] = field(default_factory=list)
+    pattern: re.Pattern[str] | None = None  # the markers, for the last check of a push
+    kinds: Mapping[str, str] = field(default_factory=dict, repr=False)
     scan_error: str = ""  # nothing can leave the machine without a complete secret scan
 
     def of(self, severity: Severity) -> list[Finding]:
@@ -59,7 +67,7 @@ def analyze(
     variables = Variables.of(machine, {k: v for k, v in store.variables().items() if v})
     kinds = collect_markers(machine, store.markers)
     pattern = marker_pattern(kinds)
-    report, names, found = Report(), [], []
+    report, names, found = Report(pattern=pattern, kinds=kinds), [], []
     needs: dict[str, list[Item]] = {}
     groups: list[tuple[Item, list[Piece]]] = []
     items = [i for group in collect(machine).values() for i in store.apply(group or [])]
@@ -84,14 +92,18 @@ def analyze(
             names += [(item, name) for name, _ in files_of(machine, item)]
         if not portable:
             continue
-        found += _link(item, variables)
+        found += checks.marker_names(item, names_of(machine, item), pattern, kinds)
+        found += _link(item, variables, machine)
         found += checks.commands(item, lines)
         found += checks.servers(item, parts, servers)
         found += checks.left_out(item, *left_out(machine, item))
         if item.tool == "herdr-app" and item.group == "styling" and item.path.endswith(".json"):
             data = value if item.key else read_json(locate(machine, item))
             if checks.named_fonts(data):
-                found += checks.fonts(item, data, app_fonts(machine), machine.os)
+                found += checks.fonts(item, data, app_fonts(machine), _system(machine))
+        if item.tool == "herdr-app" and item.path in KNOWN_SETTINGS:
+            data = read_json(locate(machine, item))
+            found += checks.unknown_settings(item, data, KNOWN_SETTINGS[item.path])
         folder = None
         if item.key[:1] == ("enabledPlugins",) and value is True:
             folder = extensions.installed_folder(machine, item.key[1])
@@ -114,6 +126,7 @@ def analyze(
         found += checks.machine_values(piece, text, machine.hostname)
         found += checks.markers(piece, text, pattern, kinds)
         found += checks.scripts(piece)
+        found += checks.encoding(piece)
     for piece, text in result.broken:
         found.append(Finding("round-trip", Severity.BLOCK, piece.item, text, text, piece.file))
     if not portable:
@@ -125,6 +138,34 @@ def analyze(
     found += _versions(items, machine, profiles, which)
     _sort(report, store, _for_targets(found, targets, profiles))
     return report
+
+
+def arriving(
+    machine: Machine, store: Store, file: str, key: tuple[str, ...], value: Any
+) -> Iterator[str]:
+    """Problems on this machine with content that a pull or a restore brings."""
+    tool, _, path = file.partition("/")
+    item = Item(tool, path, SyncClass.SYNC, key=key, executable=True)
+    if isinstance(value, Blob):
+        parts = [] if value.text is None else [Piece(item, value.text)]
+        lines: list[str] = []
+    else:
+        parts = [Piece(item, text, key=place) for place, text in strings(value, key)]
+        lines = list(extensions.commands_in({key[-1] if key else "": value}))
+    found = list(checks.commands(item, lines))
+    for piece in parts:
+        found += [*checks.paths(piece, piece.text), *checks.scripts(piece)]
+    said = set()
+    for finding in found:
+        here = not finding.targets or _system(machine) in finding.targets
+        exists = finding.check == "path" and os.path.lexists(finding.evidence)
+        known = finding.message in said or store.accepts(finding.decision)
+        if here and finding.severity is not Severity.INFO and not exists and not known:
+            said.add(finding.message)
+            yield finding.message
+    missing = sorted(p for p in checks.programs_of(item, [], lines) if machine.which(p) is None)
+    if missing:
+        yield f"needs {', '.join(missing)}, which is not installed"
 
 
 def _secrets(result: Scan, known: Mapping[str, str]) -> Iterator[Finding]:
@@ -157,12 +198,18 @@ def _secrets(result: Scan, known: Mapping[str, str]) -> Iterator[Finding]:
         )
 
 
-def _link(item: Item, variables: Variables) -> list[Finding]:
+def _link(item: Item, variables: Variables, machine: Machine) -> list[Finding]:
+    """A link syncs as a link. Its target syncs only if it is an item of the tool."""
+    if not item.link_target:
+        return []
     target = variables.capture(item.link_target.replace("\\", "/"))
-    if target.startswith("/") or target[1:2] == ":":
-        text = "links to a folder that other machines do not have"
-        return [Finding("path", Severity.WARN, item, text, target, proposal="machine")]
-    return []
+    place = locate(machine, item)
+    root = load_adapter(item.tool).folder(machine)
+    inside = Path(os.path.normpath(place.parent / item.link_target)).is_relative_to(root)
+    if inside and place.exists():
+        return []
+    text = "links to a place that does not sync, so the link has no target on another machine"
+    return [Finding("path", Severity.WARN, item, text, target, proposal="machine")]
 
 
 def _programs(needs, machine, targets, profiles, which) -> list[Finding]:
@@ -170,7 +217,7 @@ def _programs(needs, machine, targets, profiles, which) -> list[Finding]:
     for name, items in sorted(needs.items()):
         users = ", ".join(sorted({i.place for i in items})[:3])
         for profile in profiles:
-            if profile.programs and name not in profile.programs:
+            if name in profile.missing:
                 text = f"{profile.id} does not have {name}, which {users} needs"
                 found.append(
                     Finding(
@@ -180,10 +227,11 @@ def _programs(needs, machine, targets, profiles, which) -> list[Finding]:
                         text,
                         f"{profile.id}:{name}",
                         targets=(profile.os,),
+                        proposal="install",
                         private=True,
                     )
                 )
-        if machine.os in targets and which(name) is None:
+        if _is_target(machine, targets) and which(name) is None:
             text = f"this machine does not have {name}, which {users} needs"
             found.append(
                 Finding(
@@ -192,15 +240,31 @@ def _programs(needs, machine, targets, profiles, which) -> list[Finding]:
                     items[0],
                     text,
                     name,
-                    targets=(machine.os,),
+                    targets=(_system(machine),),
+                    proposal="install",
                     private=True,
                 )
             )
-        others = tuple(t for t in targets if t != machine.os)
+        others = tuple(t for t in targets if t not in (machine.os, _system(machine)))
         if others:
             text = f"needs {name} on each machine"
-            found.append(Finding("program", Severity.INFO, items[0], text, name, targets=others))
+            found.append(
+                Finding(
+                    *("program", Severity.INFO, items[0], text, name),
+                    targets=others,
+                    proposal="install",
+                )
+            )
     return found
+
+
+def _system(machine: Machine) -> str:
+    """WSL has the findings of Linux."""
+    return "linux" if machine.os == "wsl" else machine.os
+
+
+def _is_target(machine: Machine, targets) -> bool:
+    return machine.os in targets or _system(machine) in targets
 
 
 def _versions(items, machine, profiles, which) -> list[Finding]:
@@ -223,6 +287,7 @@ def _versions(items, machine, profiles, which) -> list[Finding]:
                         text,
                         text,
                         targets=(profile.os,),
+                        proposal="install",
                         private=True,
                     )
                 )

@@ -5,6 +5,7 @@ unknown content counts as executable, and content that never syncs is refused.
 """
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -60,8 +61,36 @@ def unit_of(address: Address) -> Address:
     return "/".join(parts[: _UNITS.get(tuple(parts[:2]), len(parts))]), ()
 
 
+def default_class(address: Address) -> SyncClass:
+    rule = _rule(address)
+    return rule.cls if rule else SyncClass.ASK
+
+
 def label(unit: Address) -> str:
     return " > ".join((unit[0], *unit[1]))
+
+
+# Places in the home folder that hold credentials, or that a shell or a tool reads at start.
+_CLOSED = re.compile(
+    r"\.(ssh|aws|azure|gnupg|gpg|docker|kube|netrc|npmrc|pypirc|pgpass|git-credentials|gitconfig"
+    r"|claude|claude\.json|codex|cursor|password-store|vault-token|terraformrc|bash\w*|zsh\w*"
+    r"|profile|z?login|z?logout|inputrc|xinitrc|xprofile|xsession\w*)"
+    r"|\.config/(gh|gcloud|git|herdr|herdr-app|fish|systemd|autostart|op|rclone)"
+    r"|\.local/(state|share)|_netrc|appdata/(roaming|local/programs)"
+    r"|library/(?!sounds$|mobile documents$)[^/]+|documents/powershell"
+    r"|documents/windowspowershell"
+)
+_SHORT = re.compile(r"~\d+(\.[^/]*)?$")  # `CREDEN~1.JSO` is a second name on Windows
+
+
+def folded(path: str) -> str:
+    """One form for names that are equal on macOS or Windows."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", path).casefold())
+
+
+def _closed(path: str) -> bool:
+    parts = folded(path).split("/")
+    return any(_CLOSED.fullmatch("/".join(parts[:end])) for end in range(1, len(parts) + 1))
 
 
 def _rule(address: Address) -> Rule | None:
@@ -97,15 +126,18 @@ def refusal(address: Address) -> str:
     if outside and parts[0] != "claude" and not is_media(file):
         return "is outside the folder of its tool"
     names = parts[2:] if outside else parts[1:]
-    if "~" in names or bad_place("/".join(names)):
+    if "~" in names or bad_place("/".join(names)) or any(_SHORT.search(n) for n in names):
         return "has a path that is not valid"
+    if outside and _closed("/".join(names)):
+        return "can hold credentials or start a program"
     if parts[1] == extensions.AREA and not (len(parts) > 3 and extensions.valid_name(parts[2])):
         return "has no valid plugin name"
     if outside or key[:1] == ("mcpServers",):
         return ""
-    rule = _rule(address)
-    if rule and (rule.cls is SyncClass.NEVER or rule.locked):
-        return "never syncs"
+    # macOS and Windows find `.credentials.json` also as `.Credentials.json`.
+    for rule in (_rule(address), _rule((f"{parts[0]}/{folded('/'.join(names))}", key))):
+        if rule and (rule.cls is SyncClass.NEVER or rule.locked):
+            return "never syncs"
     return ""
 
 
@@ -135,8 +167,24 @@ def needs_approval(address: Address, value: Any) -> bool:
 def _runs(action: Any) -> bool:
     if isinstance(action, Mapping):
         return "command" in action or any(_runs(v) for v in action.values())
-    return isinstance(action, str) and action.startswith(("send:", "run:", "exec:"))
+    return isinstance(action, str) and ":" in action  # an argument, for example of `run`
 
 
 def unit_needs_approval(state: State, unit: Address) -> bool:
     return any(needs_approval((f, unit[1]), v) for f, v in state.under(unit))
+
+
+_GUARDS = {"permissions", "hooks", "sandbox"}
+
+
+def takes_guard_away(old: State, new: State, unit: Address) -> bool:
+    """True if the change removes a limit for the agent, or turns a plugin on again."""
+    file, key = unit
+    if extensions.switched(unit):
+        return old.get(unit) is False and new.get(unit) is True
+    gone = {f for f, _ in old.under(unit)} - {f for f, _ in new.under(unit)}
+    if key:
+        return bool(gone) and file == "claude/settings.json" and key[0] in _GUARDS
+    folder = file.split("/")[1]
+    scripts = folder not in ("skills", "agents", "commands", "workflows", extensions.AREA, "mods")
+    return scripts and any(needs_approval((f, ()), old.get((f, ()))) for f in gone)

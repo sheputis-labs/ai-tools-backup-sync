@@ -22,6 +22,16 @@ MEDIA = {
 }
 LARGEST_MEDIA = 10 * 1024 * 1024
 _FILE_KEYS = {"image", "preview", "icon", "done", "blocked"}
+KNOWN_SETTINGS = {
+    "settings.json": {
+        *("zoom", "sounds", "core", "worktrees", "font", "font_size", "font_weight"),
+        *("font_weight_bold", "ui_font", "font_ligatures", "theme", "colors", "appearance"),
+        *("option_as_alt", "minimum_contrast", "clipboard_write", "copy_on_select"),
+        *("pane_scrollbars", "telemetry", "terminal_line_height", "terminal_cell_width"),
+        *("terminal_scroll_speed", "terminal_opacity", "terminal_padding"),
+    },
+    "programs.json": {"programs", "shells", "interpreters"},
+}
 GENERATED = {".DS_Store", "jsconfig.json", "gpui-kit.d.ts", "herdr.d.ts"}
 
 
@@ -114,9 +124,10 @@ def _add_linked(result, root: Path, machine: Machine, shipped: Shipped, file: Pa
     if not file.is_relative_to(root):
         home = file.is_relative_to(machine.home)
         path = f"~/{file.relative_to(machine.home).as_posix()}" if home else file.as_posix()
-        small = file.stat().st_size <= LARGEST_MEDIA
-        cls = SyncClass.SYNC if home and small else SyncClass.ASK
-        note = note if small else f"{note}, larger than 10 MB"
+        # A setting from another machine can name any file, so only the user can send one.
+        cls, note = SyncClass.ASK, f"{note}, outside the Herdr folder"
+        if file.stat().st_size > LARGEST_MEDIA:
+            note += ", larger than 10 MB"
         result[path] = Item("herdr-app", path, cls, "styling", (), note)
         return
     path = file.relative_to(root).as_posix()

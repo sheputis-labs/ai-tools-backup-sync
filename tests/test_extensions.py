@@ -5,6 +5,7 @@ import os
 import struct
 import subprocess
 from dataclasses import replace
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -223,7 +224,10 @@ def test_public_list(tmp_path):
     asked.clear()
     PublicList(file).refresh(["https://x/a"], ask(False))
     assert not asked  # one time each day
-    file.write_text(json.dumps({"https://x/a": "2020-01-01"}))
+    old = (date.today() - timedelta(days=40)).isoformat()
+    file.write_text(json.dumps({"https://x/a": old}))
+    assert not PublicList(file)("https://x/a")  # the answer is too old
+    file.write_text(json.dumps({"https://x/a": (date.today() - timedelta(days=3)).isoformat()}))
     PublicList(file).refresh(["https://x/a"], ask(None))
     assert PublicList(file)("https://x/a")  # no network, so the last answer stays
     PublicList(file).refresh(["https://x/a"], ask(False))
@@ -422,9 +426,10 @@ def test_files_that_a_styling_item_names(two):
     one.write(".config/herdr-app/programs.json", {"programs": programs})
     one.write(".config/herdr-app/icons/git.svg", "<svg/>")
     items = items_of(one, "herdr-app")
-    assert items["~/Sounds/ding.mp3"].cls == items["my-icons/tool.svg"].cls == "sync"
+    assert items["my-icons/tool.svg"].cls == "sync" and items["~/Sounds/ding.mp3"].cls == "ask"
     assert items["my-icons/other.svg"].cls == items["run.sh"].cls == "ask"
     assert items["icons"].cls == "never"
+    choose(one, "herdr-app/~/Sounds/ding.mp3", SyncClass.SYNC)
     one.push()
     (other.home / ".config/herdr-app").mkdir(parents=True)
     other.pull()

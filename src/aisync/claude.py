@@ -50,8 +50,10 @@ def inventory(machine: Machine) -> list[Item] | None:
         items.pop((item.path, item.key[:1]), None)
         items[item.path, item.key] = item
     _self_made(items, machine, root)
-    for file in _imports(machine, root / "CLAUDE.md"):
-        _reference(items, machine, file, "instructions", executable=False)
+    rules = sorted((root / "rules").rglob("*.md")) if (root / "rules").is_dir() else []
+    for start in (root / "CLAUDE.md", *rules):
+        for file in _imports(machine, start):
+            _reference(items, machine, file, "instructions", executable=False)
     for command in _commands(settings):
         for file in script_files(command, machine):
             _reference(items, machine, file, "scripts", executable=True)
@@ -109,12 +111,24 @@ def _mcp_servers(file: Path) -> Iterator[Item]:
 
 
 def _mcp_class(server: object) -> tuple[SyncClass, str]:
-    url = server.get("url") if isinstance(server, Mapping) else None
-    if not url:
-        return SyncClass.SYNC, ""
-    if is_private_host(str(url)):
+    parts = server if isinstance(server, Mapping) else {}
+    if any(is_private_host(url) for url in _addresses(parts)):
         return SyncClass.ACCOUNT, "private host"
-    return SyncClass.ASK, "a remote server can belong to a company account"
+    if any(_addresses({k: parts[k] for k in ("url", "args", "command") if k in parts})):
+        return SyncClass.ASK, "a remote server can belong to a company account"
+    return SyncClass.SYNC, ""
+
+
+def _addresses(value: object) -> Iterator[str]:
+    """Web addresses in any value. A server can get one as an argument or a variable."""
+    if isinstance(value, str):
+        yield from re.findall(r"\b(?:https?|wss?)://[^\s\"'<>]+", value)
+    elif isinstance(value, Mapping):
+        for child in value.values():
+            yield from _addresses(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _addresses(child)
 
 
 def is_private_host(url: str) -> bool:

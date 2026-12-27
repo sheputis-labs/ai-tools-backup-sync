@@ -75,6 +75,26 @@ def find(machine: Machine) -> Found:
     return found
 
 
+def damaged(machine: Machine) -> set[str]:
+    """Plugins with a folder on this machine, but without a manifest that aisync can read."""
+    root = claude_folder(machine)
+    managed = (f for f in _children(root / FOLDER) if _has_files(f))
+    names = {f.name for f in managed if manifest_name(f) != f.name}
+    mods = (m for session in _children(root / "dev-mods") for m in _children(session))
+    names |= {m.name for m in mods if not manifest_name(m) and _has_files(m)}
+    return names | {
+        name
+        for _, name, folder in _local_plugins(machine, read_json(root / "settings.json"), False)
+        if manifest_name(folder) != name
+    }
+
+
+def _has_files(folder: Path) -> bool:
+    """An empty folder is what remains of a deleted plugin. A closed folder is not empty."""
+    closed: list[OSError] = []
+    return any(files for _, _, files in folder.walk(on_error=closed.append)) or bool(closed)
+
+
 def _children(folder: Path) -> list[Path]:
     try:
         return sorted(f for f in folder.iterdir() if f.is_dir() and not f.is_symlink())
@@ -90,7 +110,9 @@ def _newest(folder: Path) -> float:
     return newest
 
 
-def _local_plugins(machine: Machine, settings: Mapping) -> Iterator[tuple[str, str, Path]]:
+def _local_plugins(
+    machine: Machine, settings: Mapping, readable: bool = True
+) -> Iterator[tuple[str, str, Path]]:
     markets = settings.get("extraKnownMarketplaces")
     for market, entry in (markets if isinstance(markets, Mapping) else {}).items():
         source = entry.get("source") if isinstance(entry, Mapping) else None
@@ -107,7 +129,8 @@ def _local_plugins(machine: Machine, settings: Mapping) -> Iterator[tuple[str, s
             if not isinstance(place, str) or not place.startswith("./") or ".." in place:
                 continue  # this plugin has another source, so its files are not here
             folder = root / place
-            if folder.is_dir() and manifest_name(folder) == plugin.get("name"):
+            named = manifest_name(folder) == plugin.get("name") or not readable
+            if folder.is_dir() and named:
                 yield str(market), str(plugin["name"]), folder
 
 
@@ -229,18 +252,18 @@ def plugin_commands(folder: Path) -> list[str]:
     parts: list[Any] = [read_json(folder / n) for n in (".lsp.json", ".mcp.json")]
     parts.append(read_json(folder / "hooks/hooks.json"))
     parts += [manifest.get(n) for n in ("lspServers", "mcpServers", "hooks")]
-    return [c for part in parts for c in _commands(part) if "CLAUDE_PLUGIN_ROOT" not in c]
+    return [c for part in parts for c in commands_in(part) if "CLAUDE_PLUGIN_ROOT" not in c]
 
 
-def _commands(data: Any) -> Iterator[str]:
+def commands_in(data: Any) -> Iterator[str]:
     if isinstance(data, Mapping):
         if isinstance(data.get("command"), str):
             yield data["command"]
         for value in data.values():
-            yield from _commands(value)
+            yield from commands_in(value)
     elif isinstance(data, list):
         for value in data:
-            yield from _commands(value)
+            yield from commands_in(value)
 
 
 def sensitive_options(folder: Path) -> list[str]:

@@ -43,29 +43,29 @@ Alternatives: symlinks into a repository, or `~/.claude` as a git repository. Re
 | `machine` | Stays on the machine. With the private repository, it is backed up and returns only to the same machine |
 | `account` | Belongs to an account, an employer, or a client. Stays on the machine unless the user opts in |
 | `ask` | Is unknown. The user picks a class once |
-| `reinstall` | Is recorded as a name and version. The owner program installs it again |
+| `reinstall` | Does not sync. The owner program installs it again, and a pull names the command |
 | `never` | Is never read into the repository |
 
-Each adapter is a data file with paths, classes, and key-level rules, plus a small Python module for special cases. `settings.json` syncs all keys except listed ones. `~/.claude.json` works the other way: only `mcpServers` and a short list of preference keys leave the file. An unknown file or key gets the class `ask`, so a new tool version cannot leak a new cache or credential.
+Each adapter is a data file with paths, classes, and key-level rules, plus a small Python module for special cases. `settings.json` syncs the keys that the adapter lists. From `~/.claude.json`, only `mcpServers` and two preference keys leave the file. An unknown file or key gets the class `ask`, so a new tool version cannot leak a new cache or credential.
 
 ### 3. Path variables
 
 Built-in variables are `home`, `claude_home`, `herdr_home`, and `herdr_app_home`. The user adds others, for example `projects`. The text form is `${aisync:projects}`. The prefix prevents a clash with shell variables and template syntax. Capture replaces the longest matching path first. It also matches the path with symlinks resolved, because `~/Projects` and `~/Documents/Projects` can be the same folder. That spelling gets the form `${aisync:projects:real}`, so each file returns with the same bytes. A Windows path with backslashes gets the form `${aisync:back:projects/x}`. The text `${aisync:` in a live file becomes `${aisync:escape}`.
 
-Render uses forward slashes on Windows, because Git Bash and the Claude Code status line accept them. A rule can select backslashes for one item.
+Render uses forward slashes on Windows, because Git Bash and the Claude Code status line accept them. A path that had backslashes keeps them on Windows.
 
 Each path finding has one of these resolutions:
 
-- `variable`: use a path variable. This is the default for a path below a known folder.
-- `machine`: keep one value for each machine.
+- `variable`: use a path variable. A path below a known folder gets its variable without a question.
+- `machine`: keep the item on this machine.
 - `literal`: accept the path as it is, for example in an example inside a skill.
-- `omit`: leave the key out on other machines.
+- `limit`: send the item only to the systems where it works.
 
 ### 4. Layers for differences
 
 The order is base, operating system, role, machine. A later layer wins. JSON and TOML files merge by key. Text files use a full replacement in a layer. Roles are names that the user picks, for example `personal` and `work`. A role also limits what a machine receives.
 
-When the user changes a value that comes from a layer, the push writes the change to that layer. A new key goes to the base layer.
+When the user changes a value that comes from a layer, the push writes the change to that layer. A new key goes to the base layer. The tool writes the operating system layer by itself for keys that only one system has. For another difference between systems, the user puts a file or a key in `layers/os/<os>` of the repository. No command does this in the first version.
 
 ### 5. Key bindings
 
@@ -77,7 +77,7 @@ The analysis reads each binding into a common form: modifiers, key, context, and
 - The key uses Ctrl+Alt, which is AltGr on many Windows keyboards.
 - Two bindings become the same key after a modifier change.
 
-A plain change from Cmd to Ctrl is not safe. On the first machine, the default Herdr app keys give 10 direct collisions, for example `cmd-1` with `ctrl-1` and `cmd-v` with `ctrl-v`. It also takes `ctrl-d` and `ctrl-w` from the shell. So the tool proposes a key map, and the user confirms it. Without a confirmed map, a binding goes only to machines with the same operating system.
+A plain change from Cmd to Ctrl is not safe. On the first machine, the default Herdr app keys give 10 direct collisions, for example `cmd-1` with `ctrl-1` and `cmd-v` with `ctrl-v`. It also takes `ctrl-d` and `ctrl-w` from the shell. So the tool proposes a key map, and the user confirms it. Without a confirmed map, a binding with Cmd stays on macOS, and a pull on another system names it. The other problems of a key are warnings, because the binding still works on some keyboards.
 
 For Herdr app keys, only the differences from the defaults sync. The installed Herdr program contains its default files, so the tool reads them from the program file and opens no window. The program holds the defaults of some earlier versions too, and the tool uses the set that is closest to the live file. If the program is not on the machine, the user decides about the file.
 
@@ -89,7 +89,7 @@ Each finding has a rule ID, a severity, a location, and a proposed resolution.
 - `warn`: the operation continues after the user agrees. Examples: a program that is missing on the target, an unknown path in prose.
 - `info`: no action is needed.
 
-A push checks against macOS, Linux, and Windows each time, and against each known machine profile. A pull checks again against the real machine. `aisync check --target windows` checks one target. In a run without a terminal, `warn` counts as `block` for that item, unless a stored rule accepts it.
+A push checks against macOS, Linux, and Windows each time, and against each known machine profile. A pull checks the new content against the real machine and names each problem in the plan. `aisync check --target windows` checks one target. In a run without a terminal, `warn` counts as `block` for that item, unless a stored rule accepts it. A warning about an older tool version on another machine is an exception, because it does not belong to one item.
 
 ### 7. Secrets, prompts, and the vault
 
@@ -99,7 +99,7 @@ A restore or pull finds each placeholder without a local value. It then uses thi
 
 1. The keychain of this machine.
 2. The vault, if one exists. The tool asks for the Master Password once.
-3. A prompt for each value that is still missing. The prompt shows the name, the purpose, and the items that need it. The user can enter the value or skip it.
+3. A prompt for each value that is still missing. The prompt shows the name and the items that need it. The user can enter the value or skip it.
 
 An item with a skipped secret is not written, because an empty value fails in ways that are hard to trace. The final report lists it, and `aisync secrets fill` completes it later.
 
@@ -125,7 +125,7 @@ On the first pull, no base exists. The tool shows each difference and asks. A de
 
 ### 9. Safe writes
 
-A pull runs these steps: get a lock, fetch, render to a staging folder, check, show the plan, take a snapshot, write. Each file write is atomic. Before each write, the tool compares the live file with the version it read. If a running tool changed the file, the item stops and the user runs the pull again. The tool keeps the last 20 snapshots, and `aisync undo` restores one.
+A pull runs these steps: get a lock, fetch, check, show the plan, ask for approvals and secrets, take a snapshot, write. Each file write is atomic. Before each write, the tool compares the live file with the version it read. If a running tool changed the file, the item stops and the user runs the pull again. The tool keeps the last 20 snapshots, and `aisync undo` brings back the files of the last command.
 
 After a pull that changes the Herdr configuration, `herdr config check` and `herdr server reload-config` run.
 
@@ -135,7 +135,11 @@ If an item stays unchanged after a pull, the last synced version of this item st
 
 ### 10. Approval for executable content
 
-A pull compares each executable item with the last approved hash on this machine. Executable items are hooks, the status line, MCP server commands, `apiKeyHelper` and similar commands, plugin sources, Herdr mods, Herdr custom commands, and scripts in skills. Changes to permission rules and to auto mode rules count too, because they widen what the agent can do. A new or changed item needs approval, with the difference shown. `--yes` does not cover it.
+A pull compares each executable item with the last approved hash on this machine. Executable items are hooks, the status line, MCP server commands, `apiKeyHelper` and similar commands, plugin sources, Herdr mods, Herdr custom commands, and scripts in skills. Changes to permission rules and to auto mode rules count too, because they widen what the agent can do. A new or changed item needs approval, with the complete difference shown. `--yes` does not cover it.
+
+The question shows the live text, so a variable cannot hide a part of a command. A value of a variable cannot hold a character that a shell reads as a command. A shared value counts only if it is a folder below the home folder.
+
+A change that takes a limit away needs approval each time, with no stored hash. This covers the removal of permission rules, hooks, sandbox settings, and scripts that a setting names. It also covers a plugin that is turned on again.
 
 ### 11. Two repositories, one of them optional
 
@@ -160,7 +164,7 @@ The code repository, `sheputis-labs/ai-tools-backup-sync`, is public. A new mach
 
 ### 12. Reinstall instead of copy
 
-Claude Code installs enabled plugins from `enabledPlugins` and `extraKnownMarketplaces` in user settings when it starts. So the tool syncs these keys and never copies the plugin cache. It also records plugin versions, for information. For Herdr hooks, it records the integration names and proposes `herdr integration install claude`. Skills and plugins below a `synced` folder come from claude.ai and stay out.
+Claude Code installs enabled plugins from `enabledPlugins` and `extraKnownMarketplaces` in user settings when it starts. So the tool syncs these keys and never copies the plugin cache. It does not record plugin versions. If a new machine has Herdr but not its hook, the first pull proposes `herdr integration install claude`. Skills and plugins below a `synced` folder come from claude.ai and stay out.
 
 ### 13. Python with uv
 
@@ -220,13 +224,25 @@ Styling means Claude Code themes, output styles, and status line, plus Herdr the
 
 ### 18. Native Windows from the first version
 
-- Paths compare without case. Drive letters and both slash types are valid input.
-- If the user cannot create symlinks, the tool writes copies and keeps the link in the portable form.
+- Drive letters and both slash types are valid input. Names that differ only in case or in their Unicode form stop with a message.
+- If the user cannot create symlinks, the tool writes a copy of a linked file and keeps the link in the portable form. A link to a folder is left out, with a message.
 - A locked file stops its item with a clear message.
 - Access lists replace file modes for private files.
 - Shell scripts keep LF line endings. The executable flag comes from the portable form.
-- A Bash status line works only with Git Bash. Without it, the tool proposes a PowerShell script in the Windows layer. It does not translate scripts by itself.
+- A Bash status line works only with Git Bash. Without it, the tool proposes to send the status line only to the other systems. It does not translate scripts.
 - WSL and Windows on one computer count as two machines.
+
+### 19. What a repository can decide
+
+Somebody who can write to the repository, or an error on another machine, must not widen what this machine sends or runs. So the tool reads the shared rules with these limits:
+
+- A shared rule can hold an item back, but it cannot make an item sync that is local or unknown by default. The user confirms this one time on each machine. The confirmation is in the local state. A pull confirms an unknown item by itself if the user accepted its content in the plan.
+- A shared rule cannot accept a secret, a marker, or a machine value. A hash of a short secret is also easy to guess, so it does not go to the repository.
+- A shared rule never names an item that stays local, or a marker.
+- A setting from another machine can name any file. So a file outside the tool folder never syncs before the user picks a class for it on this machine.
+- A pull never deletes a file outside the tool folder. It never replaces something that the comparison did not see.
+
+The last check of a push reads the final files, their names, and the rules. It searches them for stored secrets and markers, so an error in an earlier step does not reach the repository.
 
 ## Commands
 
@@ -244,10 +260,10 @@ aisync opt-in ITEM          send one account item to the private repository
 aisync role [NAME]          show the roles of this machine, or add one
 aisync push | pull          sync one way, with a plan before each write
 aisync diff [item]          show differences in portable form
-aisync undo [snapshot]      restore a snapshot
+aisync undo                 bring back the files of the last pull or restore
 aisync export | restore     write or read an archive file
 aisync secrets list | fill | backup | change-password
-aisync doctor               check programs, sign-in, and permissions
+aisync doctor               check the programs that aisync needs
 ```
 
 ## Repository layout
@@ -263,7 +279,7 @@ ai-tools-config
 ai-tools-config-private     optional
   account/<role>/...        opted-in account items
   layers/machine/<id>/...
-  machines/<id>.toml        operating system, roles, tool versions
+  machines/<id>.toml        operating system, roles, tool versions, missing programs
   vault/secrets.age
 ```
 
@@ -278,7 +294,7 @@ ai-tools-config-private     optional
 - [Client data flows from a workstation to the personal repository] → Guest mode has no push.
 - [A company forbids personal tools or personal configuration] → The tool states this at guest setup. The user must follow the company rules.
 - [`machine` and `account` items have no backup by default] → `status` lists them, and the private repository is one step away.
-- [The approval step becomes a habit] → Approval appears only for a changed hash.
+- [The approval step becomes a habit] → Approval appears only for a changed hash, or for a change that takes a limit away.
 
 ## Migration Plan
 
