@@ -2,25 +2,22 @@
 
 import getpass
 import json
-import sys
 import warnings
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
+from . import terminal
 from . import vault as vaults
 from .private import write_private
 from .secrets import needed
 from .secretstore import SecretStore
 from .store import Store
+from .terminal import NoTerminal
 from .vault import Entry, Vault, VaultError
 
 Ask = Callable[[str], str]
 WANTED = "wanted-secrets.json"  # names and places, never values
-
-
-class NoTerminal(RuntimeError):
-    pass
 
 
 def hidden(prompt: str) -> str:
@@ -35,8 +32,7 @@ def hidden(prompt: str) -> str:
 
 
 def require_terminal() -> None:
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise NoTerminal("run this command yourself in a terminal, because it handles secrets")
+    terminal.require("this command handles secrets")
 
 
 def vault_file(store: Store) -> Path:

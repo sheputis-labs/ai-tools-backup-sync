@@ -582,8 +582,9 @@ def test_changed_history_stops(pair, origin, tmp_path):
         two.pull()
 
 
-def test_one_run_at_a_time(pair):
+def test_one_run_at_a_time(pair, monkeypatch):
     one, _ = pair
+    monkeypatch.setattr(sync, "PATIENCE", 0)
     with one.engine().lock(), pytest.raises(SyncError, match="active"):
         one.push()
 

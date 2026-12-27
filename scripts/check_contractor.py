@@ -66,7 +66,7 @@ class Workstation:
             "LOCALAPPDATA": str(home / "AppData/Local"),
             "APPDATA": str(home / "AppData/Roaming"),
         }
-        known = ("AISYNC_", "CLAUDE_", "HERDR_", "XDG_")
+        known = ("AISYNC_", "AI_AGENT", "CLAUDE", "HERDR_", "XDG_")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(known)}
         self.env |= {"HOME": str(home), "USERPROFILE": str(home)}
         # The keychain belongs to the real user, so the secrets go to a private file here.

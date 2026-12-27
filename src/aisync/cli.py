@@ -4,10 +4,11 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import __version__, secretcli
+from . import __version__, notice, secretcli, terminal
 from .analysis import Report, analyze
 from .archive import ArchiveError
 from .claude import marketplaces
@@ -25,13 +26,13 @@ from .private import write_private
 from .removal import Removal
 from .repository import Repository, RepositoryError
 from .resolve import resolve
-from .secretcli import NoTerminal
 from .secretstore import SecretStore, SecretStoreError, system_keychain
 from .setup import Setup, Source, groups
 from .snapshots import SnapshotError
 from .state import StateError
 from .store import Store, StoreError, state_folder
 from .sync import Engine, SyncError, clean
+from .terminal import NoTerminal
 from .variables import VariableError
 from .vault import VaultError
 from .visibility import PublicList, address
@@ -90,7 +91,10 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--target", choices=(*SYSTEMS, "wsl"), help="check one operating system")
     for command in (inventory, check):
         command.add_argument("--json", action="store_true", help="print JSON")
-    add("status", show_status, "show local, remote, and conflicting changes")
+    status = add("status", show_status, "show local, remote, and conflicting changes")
+    status.add_argument("--json", action="store_true", help="print JSON")
+    hook = add("notice", run_notice, "print the line that the plugin shows at a session start")
+    hook.add_argument("--fetch", action="store_true", help="get the state of the repository")
     diff = add("diff", show_diff, "show the changes in portable form")
     diff.add_argument("item", nargs="?", default="")
     for name, text in (
@@ -157,9 +161,9 @@ def _ask_hosts(machine: Machine) -> None:
 def _engine(private: bool = False, run: str = "") -> Engine:
     machine = _machine()
     store = Store.open(machine)
-    interactive = sys.stdin.isatty() and sys.stdout.isatty()
     options = {"run": run} if run else {}
-    return Engine(machine, store, _secret_store(store), interactive, private=private, **options)
+    secrets, attended = _secret_store(store), terminal.attended()
+    return Engine(machine, store, secrets, attended, private=private, **options)
 
 
 def _engines() -> Iterator[Engine]:
@@ -175,10 +179,29 @@ def _title(engine: Engine) -> None:
         print("\nPrivate repository")
 
 
-def show_status(_: argparse.Namespace) -> int:
+def show_status(args: argparse.Namespace) -> int:
+    if args.json:
+        parts = [engine.summary() for engine in _engines()]
+        print(json.dumps({"version": 1, "repositories": parts}, indent=2, ensure_ascii=False))
+        return 0
     for engine in _engines():
         _title(engine)
         engine.status()
+    return 0
+
+
+def run_notice(args: argparse.Namespace) -> int:
+    """A problem here must not disturb the start of a session, so there is no error text."""
+    with suppress(Exception):
+        engines = list(_engines())
+        if args.fetch:
+            for engine in engines:
+                engine.fetch()
+        else:
+            if line := notice.text(engines):
+                print(json.dumps({"systemMessage": line}))
+            if any(notice.is_old(engine.repository) for engine in engines):
+                notice.fetch_later()
     return 0
 
 
@@ -316,8 +339,7 @@ def run_restore(args: argparse.Namespace) -> int:
 
 
 def _terminal(command: str) -> None:
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise NoTerminal(f"{command} asks questions, so it needs a terminal")
+    terminal.require(f"{command} asks questions")
 
 
 def _find(machine: Machine, store: Store, name: str) -> Item:
@@ -410,9 +432,7 @@ def _print_report(report: Report) -> None:
 
 
 def run_resolve(_: argparse.Namespace) -> int:
-    if not sys.stdin.isatty():
-        print("aisync: resolve needs a terminal", file=sys.stderr)
-        return 2
+    _terminal("resolve")
     machine = _machine()
     _ask_hosts(machine)
     print()

@@ -19,11 +19,15 @@ The plugin SHALL print one line at session start if the repository has changes t
 - **THEN** the session starts without a delay and without an error
 
 ### Requirement: No approval by Claude
-The plugin MUST NOT approve executable content, conflicts, or `block` findings for the user. It SHALL tell the user to run these steps in a terminal.
+The plugin MUST NOT approve executable content, conflicts, or `block` findings for the user. It SHALL tell the user to run these steps in a terminal. If an agent starts the CLI, the CLI MUST NOT ask a question, also if the agent gives it a terminal.
 
 #### Scenario: Pull with a new hook
 - **WHEN** a pull from the plugin brings a new hook
 - **THEN** the hook is skipped, and Claude shows the command that the user runs in a terminal
+
+#### Scenario: Agent with a terminal
+- **WHEN** an agent runs `aisync pull` in a terminal that it controls
+- **THEN** the CLI asks nothing and leaves out each item that needs an answer
 
 ### Requirement: No secrets in a session
 The plugin MUST NOT ask for a secret or for the Master Password. CLI output for the plugin MUST NOT contain a secret value.

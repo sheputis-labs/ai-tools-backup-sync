@@ -44,6 +44,7 @@ class Repository:
     def __init__(self, folder: Path, access: Callable[[], dict[str, str]] | None = None):
         self.folder = folder
         self.access = access  # gives git the credential for a transfer
+        self.limit = 120  # seconds for one git command
 
     @property
     def connected(self) -> bool:
@@ -61,7 +62,7 @@ class Repository:
         try:
             return subprocess.run(
                 command, cwd=self.folder, env=env, input=data, capture_output=True,
-                timeout=120, check=False,
+                timeout=self.limit, check=False,
             )  # fmt: skip
         except FileNotFoundError:
             raise RepositoryError("git is not installed") from None

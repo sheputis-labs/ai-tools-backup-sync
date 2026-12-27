@@ -49,6 +49,18 @@ A repository works too: `aisync setup OWNER/NAME --guest`. To take only some gro
 
 `aisync secrets` manages secret values. They stay in the keychain of the machine, and a Master Password can encrypt a backup of them. The secret scan needs `gitleaks`.
 
+## The plugin for Claude Code
+
+The plugin is optional. Install it in Claude Code, after `aisync` itself:
+
+```
+/plugin install aisync --marketplace sheputis-labs/ai-tools-backup-sync
+```
+
+It adds `/aisync:status`, `/aisync:check`, `/aisync:push`, and `/aisync:pull`. At the start of a session, it shows one line if items wait for a pull or a push. Claude cannot approve code, decide a conflict, or enter a secret. For these steps, use `aisync` in a terminal.
+
+## More
+
 The output does not hold secrets, but it can hold paths, server names, and plugin names. Read it before you share it.
 
 - [Proposal](openspec/changes/add-backup-sync-core/proposal.md): the reason and the scope.

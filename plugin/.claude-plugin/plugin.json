@@ -1,0 +1,11 @@
+{
+  "name": "aisync",
+  "version": "0.1.0",
+  "description": "Show the sync state of your configuration, and start a check, a push, or a pull.",
+  "author": {
+    "name": "sheputis-labs"
+  },
+  "homepage": "https://github.com/sheputis-labs/ai-tools-backup-sync",
+  "repository": "https://github.com/sheputis-labs/ai-tools-backup-sync",
+  "license": "MIT"
+}

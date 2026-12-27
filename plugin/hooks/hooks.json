@@ -1,0 +1,17 @@
+{
+  "description": "Shows one line at the session start if configuration waits for a pull or a push.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "aisync notice; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
