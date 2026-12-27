@@ -28,11 +28,15 @@ _NAME = re.compile(
 )
 # These names can also mean a key of the keyboard, or a table. So the value counts too.
 _MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I)
-# In a table of environment variables, there are no keys of the keyboard. So the name decides,
-# also for a value that is made of plain words, for example `correct-horse`.
+# In a table of environment variables, and in the options of a plugin, the name decides, also
+# for a value that is made of plain words, for example `correct-horse`.
 _ENV_NAME = re.compile(
-    r"encryption|signing|(?:^|[_-])(?:key|salt|pin|login|pwd)$|(?<!by)(?<!com)pass$", re.I
+    r"encryption|signing|(?:^|[_-])(?:key|salt|pin|login|cookie)$|pwd$|(?<!by)(?<!com)pass$"
+    r"|(?:^|[_-])pass[_-](?!thr)",
+    re.I,
 )
+_PASSWORD_NAME = re.compile(r"(?:pin|pass|pwd|passw(?:or)?d|passphrase)$", re.I)
+_KEYBOARD = re.compile(r".|f\d{1,2}|space|enter|return|tab|esc|escape", re.I)
 # In a file with any meaning, `tokenizer` and `password_field` are normal names. So there the
 # name must end like this, or the value must hold a long part with letters and digits.
 _SURE = re.compile(
@@ -141,8 +145,17 @@ def _maybe(name: str, value: str) -> bool:
 
 
 def _in_env(name: str, value: str) -> bool:
-    number = re.fullmatch(r"\d+", value) and re.search(r"(?:pin|pass|pwd)$", name, re.I)
-    return bool(_ENV_NAME.search(name)) and (bool(number) or not _switch(value))
+    name = re.sub(r"(?<=[a-z\d])(?=[A-Z])", "_", name)  # `loginKey` is `login_Key`
+    number = re.fullmatch(r"\d+", value) and _PASSWORD_NAME.search(name)
+    named = _ENV_NAME.search(name) or _NAME.search(name)
+    return bool(named) and (bool(number) or not _switch(value))
+
+
+def _in_option(piece: Piece) -> bool:
+    """A value in the options of a plugin. An option can hold a key of the keyboard."""
+    name = next((k for k in reversed(piece.key) if not k.isdigit()), "")  # not a place in a list
+    keyboard = _CHORD.fullmatch(piece.text) or _KEYBOARD.fullmatch(piece.text)
+    return piece.sensitive or (_in_env(name, piece.text) and not keyboard)
 
 
 def in_value(piece: Piece) -> Iterator[tuple[str, str]]:
@@ -159,6 +172,7 @@ def in_value(piece: Piece) -> Iterator[tuple[str, str]]:
             whole = "MCP environment"
     elif (
         (piece.key[:1] == ("env",) and _in_env(name, value))
+        or (piece.key[:1] == ("pluginConfigs",) and _in_option(piece))
         or (_NAME.search(name) and " " not in value.strip() and not re.fullmatch(r"\d{1,7}", value))
         or _maybe(name, value)
     ):
