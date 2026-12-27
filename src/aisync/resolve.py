@@ -4,8 +4,13 @@ from collections.abc import Callable
 
 from .analysis import Report, analyze
 from .findings import SYSTEMS, Finding, Severity
+from .inventory import collect
+from .keycheck import tool_bindings
+from .keys import propose
 from .machine import Machine
 from .model import Item, SyncClass
+from .secrets import Scanner, check_secret_name
+from .secretstore import SecretStore
 from .store import Store, StoreError
 from .variables import VariableError
 
@@ -26,19 +31,35 @@ def resolve(
     store: Store,
     ask: Callable[[str], str] = input,
     say: Callable[[str], None] = print,
+    secrets: SecretStore | None = None,
+    scan: Scanner | None = None,
 ) -> Report:
+    secrets = secrets or SecretStore(store.folder)
+
+    def current() -> Report:
+        known = secrets.all()
+        report = analyze(machine, store, known=known, scan=scan)
+        for secret in report.secrets:
+            if known.get(secret.name, secret.value) != secret.value:
+                secrets.put(secret.name, secret.value, secret.purpose)
+                say(f"{secret.name} has a new value. This machine stored it.")
+        return report
+
     try:
-        for item in analyze(machine, store).undecided:
+        for item in current().undecided:
             _item(store, item, ask, say)
             store.save()
-        for finding in analyze(machine, store).findings:
+        for finding in current().findings:
             # An earlier answer can cover this finding too.
             if finding.severity is not Severity.INFO and not store.accepts(finding.decision):
-                _finding(store, finding, ask, say)
+                if finding.check == "secret":
+                    _secret(store, secrets, finding, ask, say)
+                else:
+                    _finding(machine, store, finding, ask, say)
                 store.save()
     except (Stop, EOFError):
         say("Stopped. The answers so far are stored.")
-    return analyze(machine, store)
+    return current()
 
 
 def _choose(options: dict[str, str], ask, say) -> str:
@@ -61,7 +82,7 @@ def _item(store: Store, item: Item, ask, say) -> None:
         store.choose(item, CLASS_ANSWERS[answer][1])
 
 
-def _finding(store: Store, finding: Finding, ask, say) -> None:
+def _finding(machine: Machine, store: Store, finding: Finding, ask, say) -> None:
     say(f"\n{finding.severity}: {finding.place}\n  {finding.message}")
     if finding.targets:
         say("  Systems: " + ", ".join(finding.targets))
@@ -74,6 +95,9 @@ def _finding(store: Store, finding: Finding, ask, say) -> None:
         options["o"] = "sync the item only to: " + ", ".join(others)
     if finding.check == "path" and not finding.item.link_target:
         options["v"] = "use a path variable"
+    if finding.proposal == "key map":
+        options.pop("o", None)
+        options["p"] = "use a key map"
     options["m"] = "keep the item on this machine"
     options["c"] = "keep the item local, it belongs to an account or a client"
     answer = _choose(options, ask, say)
@@ -82,11 +106,50 @@ def _finding(store: Store, finding: Finding, ask, say) -> None:
     elif answer == "o":
         limit = tuple(s for s in finding.item.systems or SYSTEMS if s in others)
         store.choose(finding.item, SyncClass.SYNC, finding.item.role, limit)
+    elif answer == "p":
+        _keymap(machine, store, finding, ask, say)
     elif answer in ("m", "c"):
         cls = SyncClass.MACHINE if answer == "m" else SyncClass.ACCOUNT
         store.choose(finding.item, cls)
     elif answer == "v":
         _variable(store, finding, ask, say)
+
+
+def _secret(store: Store, secrets: SecretStore, finding: Finding, ask, say) -> None:
+    if finding.evidence in secrets.all().values():
+        return  # an earlier answer covers the same value
+    say(f"\n{finding.severity}: {finding.place}\n  {finding.message}")
+    options = {
+        "k": "keep the value on this machine and sync a placeholder",
+        "a": "it is not a secret",
+        "c": "keep the item local, it belongs to an account or a client",
+    }
+    answer = _choose(options, ask, say)
+    if answer == "a":
+        store.accept(finding.decision, shared=False)
+    elif answer == "c":
+        store.choose(finding.item, SyncClass.ACCOUNT)
+    elif answer == "k":
+        name = finding.secret_name  # for a changed value, this is the name that it had before
+        while not name:
+            name = ask("  Name of the secret, for example MY_API_KEY: ").strip().upper()
+            if not check_secret_name(name) or secrets.get(name) is not None:
+                say("  Use a new name with letters, digits, and underscores.")
+                name = ""
+        if not secrets.put(name, finding.evidence, finding.place):
+            say("  No keychain is available. The value is in a private file on this machine.")
+
+
+def _keymap(machine: Machine, store: Store, finding: Finding, ask, say) -> None:
+    items = [i for group in collect(machine).values() for i in store.apply(group or [])]
+    _, bindings = tool_bindings(machine, items)[finding.item.tool]
+    target = finding.targets[0]
+    keymap = propose(bindings, target)
+    say(f"  Proposed keys for {finding.item.tool} on {target}:")
+    for old, new in keymap.keys.items():
+        say(f"    {old}  ->  {new or 'left out, no free key'}")
+    if ask("  Use this map? [y/N] ").strip().lower() == "y":
+        store.confirm(keymap)
 
 
 def _variable(store: Store, finding: Finding, ask, say) -> None:

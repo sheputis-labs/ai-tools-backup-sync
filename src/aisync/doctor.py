@@ -4,8 +4,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
-import keyring
-from keyring.backends import fail, null
+from .secretstore import system_keychain
 
 
 @dataclass(frozen=True)
@@ -43,10 +42,7 @@ def run_checks() -> list[Check]:
 
 
 def _keychain() -> Check:
-    try:
-        backend = keyring.get_keyring()
-    except Exception:  # keyring backends raise many types while they load
-        backend = fail.Keyring()
-    if isinstance(backend, fail.Keyring | null.Keyring):
+    backend = system_keychain()
+    if backend is None:
         return Check("keychain", False, "none, secrets go to a private file", required=False)
     return Check("keychain", True, str(backend.name), required=False)

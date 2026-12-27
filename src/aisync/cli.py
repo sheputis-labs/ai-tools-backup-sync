@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 
-from . import __version__
+from . import __version__, secretcli
 from .analysis import Report, analyze
 from .doctor import run_checks
 from .findings import SYSTEMS, Severity
@@ -13,8 +13,11 @@ from .machine import Machine
 from .markers import SHORTEST
 from .model import Item, SyncClass
 from .resolve import resolve
+from .secretcli import NoTerminal
+from .secretstore import SecretStore, SecretStoreError, system_keychain
 from .store import Profile, Store, StoreError
 from .variables import VariableError
+from .vault import VaultError
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         return args.run(args)
-    except (StoreError, VariableError) as error:
+    except (StoreError, VariableError, SecretStoreError, VaultError, NoTerminal) as error:
         print(f"aisync: {error}", file=sys.stderr)
         return 2
 
@@ -50,6 +53,8 @@ def _parser() -> argparse.ArgumentParser:
     classify.add_argument("item", help='for example "claude/settings.json > env > NAME"')
     classify.add_argument("cls", metavar="class", choices=[c.value for c in SyncClass])
     add("marker", run_marker, "add a term that must not leave this machine")
+    secrets = add("secrets", run_secrets, "manage secret values and the vault")
+    secrets.add_argument("action", choices=("list", "fill", "backup", "change-password"))
     add("doctor", doctor, "check the programs that aisync needs")
     return parser
 
@@ -92,12 +97,13 @@ def show_inventory(args: argparse.Namespace) -> int:
 def show_check(args: argparse.Namespace) -> int:
     machine = Machine.current()
     store = Store.open(machine)
+    known = _secret_store(store).all()
     if args.target:
-        report = analyze(machine, store, (args.target,))
+        report = analyze(machine, store, (args.target,), known=known)
     else:
         folder = store.private / "machines"
         profiles = [Profile.load(f) for f in sorted(folder.glob("*.toml"))]
-        report = analyze(machine, store, SYSTEMS, profiles)
+        report = analyze(machine, store, SYSTEMS, profiles, known=known)
     if args.json:
         print(json.dumps(_report_data(report), indent=2))
     else:
@@ -110,6 +116,7 @@ def _report_data(report: Report) -> dict:
         "checked": report.checked,
         "findings": [f.to_dict() for f in report.findings],
         "accepted": len(report.accepted),
+        "secret_scan": report.scan_error or "complete",
         "undecided": [i.place for i in report.undecided],
         "local_only": [i.place for i in report.local_only],
     }
@@ -128,6 +135,8 @@ def _print_report(report: Report) -> None:
         f"{len(report.accepted)} accepted, {len(report.undecided)} undecided, "
         f"{len(report.local_only)} local only"
     )
+    if report.scan_error:
+        print(f"The secret scan is not complete: {report.scan_error}. A push stops without it.")
     if report.undecided or report.of(Severity.BLOCK) or report.of(Severity.WARN):
         print("To decide: aisync resolve")
 
@@ -138,8 +147,32 @@ def run_resolve(_: argparse.Namespace) -> int:
         return 2
     machine = Machine.current()
     print()
-    _print_report(resolve(machine, Store.open(machine)))
+    store = Store.open(machine)
+    _print_report(resolve(machine, store, secrets=_secret_store(store)))
     return 0
+
+
+def _secret_store(store: Store) -> SecretStore:
+    return SecretStore(store.folder, system_keychain())
+
+
+def run_secrets(args: argparse.Namespace) -> int:
+    machine = Machine.current()
+    store = Store.open(machine)
+    secrets = _secret_store(store)
+    if args.action == "list":
+        return secretcli.show(store, secrets)
+    secretcli.require_terminal()
+    if args.action == "fill":
+        return 1 if secretcli.fill(store, secrets) else 0
+    if args.action == "change-password":
+        secretcli.change_password(store)
+        return 0
+    known = secrets.all()
+    report = analyze(machine, store, known=known)
+    values = known | {s.name: s.value for s in report.secrets if s.value not in known.values()}
+    purposes = {s.name: s.purpose for s in report.secrets} | secrets.purposes
+    return 0 if secretcli.backup(store, values, purposes) else 1
 
 
 def run_classify(args: argparse.Namespace) -> int:

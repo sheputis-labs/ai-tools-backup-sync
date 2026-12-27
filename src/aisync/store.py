@@ -6,8 +6,6 @@ this machine. A decision goes to the portable file only if its content is safe t
 """
 
 import hashlib
-import os
-import tempfile
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -15,8 +13,10 @@ from pathlib import Path
 
 import tomlkit
 
+from .keys import KeyMap
 from .machine import Machine
 from .model import Item, SyncClass
+from .private import write_private
 from .variables import check_name
 
 FORMAT = 1
@@ -58,6 +58,7 @@ class Rules:
     roles: list[str] = field(default_factory=list)
     accepted: list[Decision] = field(default_factory=list)
     choices: list[Choice] = field(default_factory=list)
+    keymaps: list[KeyMap] = field(default_factory=list)
 
     @classmethod
     def read(cls, data: Mapping) -> "Rules":
@@ -79,6 +80,15 @@ class Rules:
                     )
                     for r in data.get("class", [])
                 ],
+                [
+                    KeyMap(
+                        r["tool"],
+                        r["system"],
+                        dict(r.get("modifiers", {})),
+                        dict(r.get("keys", {})),
+                    )
+                    for r in data.get("keymap", [])
+                ],
             )
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise StoreError(f"a rule is not valid: {error}") from None
@@ -99,6 +109,15 @@ class Rules:
             "variables": self.variables,
             "accept": accepted,
             "class": choices,
+            "keymap": [
+                {
+                    "tool": m.tool,
+                    "system": m.system,
+                    "modifiers": dict(m.modifiers),
+                    "keys": dict(m.keys),
+                }
+                for m in self.keymaps
+            ],
         }
 
 
@@ -156,6 +175,18 @@ class Store:
         if not self.accepts(decision):
             (self.shared if shared else self.local).accepted.append(decision)
 
+    def keymap(self, tool: str, system: str) -> KeyMap | None:
+        maps = (m for m in self.shared.keymaps if (m.tool, m.system) == (tool, system))
+        return next(maps, None)
+
+    def confirm(self, keymap: KeyMap) -> None:
+        """Confirm a key map. New keys join the map that exists."""
+        old = self.keymap(keymap.tool, keymap.system)
+        if old:
+            self.shared.keymaps.remove(old)
+            keymap = replace(keymap, modifiers=old.modifiers, keys={**old.keys, **keymap.keys})
+        self.shared.keymaps.append(keymap)
+
     def choose(
         self, item: Item, cls: SyncClass, role: str = "", systems: tuple[str, ...] = ()
     ) -> None:
@@ -206,16 +237,8 @@ def _read(file: Path) -> dict:
 
 
 def _write(file: Path, tables: Mapping) -> None:
-    """Replace the file in one step. Only the user can read it."""
-    file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    handle, name = tempfile.mkstemp(dir=file.parent, prefix=".aisync-")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(tomlkit.dumps({k: v for k, v in tables.items() if v not in ({}, [], "")}))
-        os.replace(name, file)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
+    text = tomlkit.dumps({k: v for k, v in tables.items() if v not in ({}, [], "")})
+    write_private(file, text.encode())
 
 
 @dataclass(frozen=True)

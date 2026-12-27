@@ -110,7 +110,8 @@ class Variables:
 
         return self._pattern.sub(token, text)
 
-    def render(self, text: str) -> str:
+    def render(self, text: str, secrets: Mapping[str, str] | None = None) -> str:
+        """One pass, so a rendered value is never read as a token again."""
         missing: set[str] = set()
 
         def value(match: re.Match[str]) -> str:
@@ -118,7 +119,7 @@ class Variables:
             if body == "escape":
                 return PREFIX
             if body.startswith("secret:"):
-                return match[0]
+                return (secrets or {}).get(body[7:], match[0])
             if body.startswith("back:"):
                 name, slash, rest = body[5:].partition("/")
                 if name in self.values:

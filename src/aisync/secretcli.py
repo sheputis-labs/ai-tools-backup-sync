@@ -1,0 +1,187 @@
+"""The `aisync secrets` commands. Each value comes from a hidden prompt in a terminal."""
+
+import getpass
+import sys
+import warnings
+from collections.abc import Callable
+from pathlib import Path
+
+from . import vault as vaults
+from .secrets import needed
+from .secretstore import SecretStore
+from .store import Store
+from .vault import Entry, Vault, VaultError
+
+Ask = Callable[[str], str]
+
+
+class NoTerminal(RuntimeError):
+    pass
+
+
+def hidden(prompt: str) -> str:
+    """Read a secret from the terminal. There is no other way to give one to aisync."""
+    require_terminal()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except getpass.GetPassWarning:
+            raise NoTerminal("the terminal cannot hide the input") from None
+
+
+def require_terminal() -> None:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise NoTerminal("run this command yourself in a terminal, because it handles secrets")
+
+
+def vault_file(store: Store) -> Path:
+    return store.private / "vault" / "secrets.age"
+
+
+def needed_names(store: Store) -> dict[str, list[str]]:
+    """Secrets that the stored configuration needs, with the files that need them."""
+    result: dict[str, list[str]] = {}
+    for folder in (store.portable, store.private):
+        for file in sorted(folder.rglob("*")) if folder.is_dir() else []:
+            place = file.relative_to(folder)
+            if place.parts[0] in (".git", "vault") or not file.is_file():
+                continue
+            for name in needed(file.read_text("utf-8", errors="ignore")):
+                result.setdefault(name, []).append(place.as_posix())
+    return result
+
+
+def show(store: Store, secrets: SecretStore, say=print) -> int:
+    need = needed_names(store)
+    in_file = set(secrets.in_file)
+    for name in sorted({*secrets.purposes, *need}):
+        if secrets.get(name) is None:
+            place = "MISSING"
+        else:
+            place = "private file" if name in in_file else "keychain"
+        purpose = secrets.purposes.get(name) or ", ".join(need.get(name, []))
+        say(f"{name}  [{place}]  {purpose}")
+    state = "exists" if vault_file(store).is_file() else "does not exist"
+    say(f"The vault {state}.")
+    return 0
+
+
+def fill(store: Store, secrets: SecretStore, ask: Ask = hidden, say=print) -> list[str]:
+    """Get each missing value: from the vault first, then from the user.
+
+    Returns the names that are still missing.
+    """
+    need = needed_names(store)
+    missing = [n for n in sorted(need) if secrets.get(n) is None]
+    if not missing:
+        say("No secret is missing.")
+        return []
+    file = vault_file(store)
+    if file.is_file():
+        say(f"{len(missing)} secrets are missing, and a vault exists.")
+        try:
+            vault, _ = vaults.open_with_tries(file, ask)
+        except VaultError as error:
+            say(f"{error}. Enter each value instead.")
+        else:
+            for name in [n for n in missing if n in vault]:
+                _put(secrets, name, vault[name].value, vault[name].purpose, say)
+                missing.remove(name)
+    for name in list(missing):
+        purpose = secrets.purposes.get(name, "")
+        say(f"\n{name}" + (f": {purpose}" if purpose else ""))
+        say("  Needed by: " + ", ".join(need[name]))
+        value = ask("  Value (empty to skip): ")
+        if value:
+            _put(secrets, name, value, purpose, say)
+            missing.remove(name)
+    if missing:
+        say(f"\nStill missing: {', '.join(missing)}")
+        say("The items that need them stay as they are. To continue: aisync secrets fill")
+    return missing
+
+
+def _put(secrets: SecretStore, name: str, value: str, purpose: str, say) -> None:
+    if not secrets.put(name, value, purpose):
+        say(f"  No keychain is available. {name} is in a private file on this machine.")
+
+
+def backup(
+    store: Store,
+    values: dict[str, str],
+    purposes: dict[str, str],
+    ask: Ask = hidden,
+    confirm: Ask = input,
+    say=print,
+) -> bool:
+    if not values:
+        say("No secret was found, so there is nothing to back up.")
+        return False
+    file = vault_file(store)
+    vault: Vault = {}
+    if file.is_file():
+        vault, password = vaults.open_with_tries(file, ask)
+    else:
+        say(f"This creates an encrypted vault with {len(values)} secrets:")
+        for name in sorted(values):
+            say(f"  {name}  {purposes.get(name, '')}")
+        say(
+            "Nobody can recover a forgotten Master Password. The vault is then lost, but the "
+            "values on this machine stay."
+        )
+        if confirm("Create the vault? [y/N] ").strip().lower() != "y":
+            return False
+        password = new_password(ask, confirm, say)
+    new = vaults.update(vault, values, purposes)
+    if new == vault:
+        say("The vault is current.")
+        return True
+    vaults.save(file, new, password)
+    say(f"The vault holds {len(new)} secrets: {file}")
+    return True
+
+
+def new_password(ask: Ask = hidden, confirm: Ask = input, say=print) -> str:
+    if confirm("Generate a passphrase of 6 words? [Y/n] ").strip().lower() != "n":
+        password = vaults.generate_password()
+        say(f"\n  {password}\n\nWrite it down or put it in your password manager.")
+        while ask("Enter it to confirm: ") != password:
+            say("This is not the same.")
+        return password
+    while True:
+        password = ask("New Master Password: ")
+        problem = vaults.password_problem(password)
+        if problem:
+            say(f"{problem[0].upper()}{problem[1:]}.")
+        elif ask("Enter it again: ") == password:
+            return password
+        else:
+            say("The two entries are different.")
+
+
+def change_password(store: Store, ask: Ask = hidden, confirm: Ask = input, say=print) -> None:
+    file = vault_file(store)
+    if not file.is_file():
+        raise VaultError("there is no vault")
+    vault, _ = vaults.open_with_tries(file, ask)
+    vaults.save(file, vault, new_password(ask, confirm, say))
+    say(
+        "The vault has the new password. Old copies in the git history still open with the old "
+        "password. If somebody knows it, replace the secrets themselves."
+    )
+
+
+def choose_entry(confirm: Ask = input, say=print) -> Callable[[str, Entry, Entry], Entry]:
+    """Ask which of two vault values to keep, without showing them."""
+
+    def choose(name: str, local: Entry, remote: Entry) -> Entry:
+        say(f"{name} has two different values.")
+        say(f"  l  this machine, changed {local.changed or 'at an unknown time'}")
+        say(f"  r  the repository, changed {remote.changed or 'at an unknown time'}")
+        while True:
+            answer = confirm("  > ").strip().lower()
+            if answer in ("l", "r"):
+                return local if answer == "l" else remote
+
+    return choose

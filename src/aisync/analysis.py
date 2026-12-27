@@ -2,19 +2,20 @@
 
 import shutil
 import subprocess
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 
 from . import checks
-from .content import files_of, pieces, value_of
+from .content import Piece, files_of, pieces, value_of
 from .findings import SYSTEMS, Finding, Severity
 from .inventory import collect
+from .keycheck import key_findings
 from .machine import Machine
 from .markers import collect_markers, marker_pattern
 from .model import Item, SyncClass
-from .portable import RoundTripError, capture_text, capture_value
+from .secrets import Placeholders, Scan, Scanner, Secret, gitleaks, masked, scan_items
 from .shell import commands_of
-from .store import Profile, Store
+from .store import Decision, Profile, Store, fingerprint
 from .variables import Variables
 
 
@@ -25,13 +26,15 @@ class Report:
     undecided: list[Item] = field(default_factory=list)
     local_only: list[Item] = field(default_factory=list)
     checked: int = 0
+    secrets: list[Secret] = field(default_factory=list)
+    scan_error: str = ""  # nothing can leave the machine without a complete secret scan
 
     def of(self, severity: Severity) -> list[Finding]:
         return [f for f in self.findings if f.severity is severity]
 
     @property
     def blocked(self) -> bool:
-        return bool(self.of(Severity.BLOCK))
+        return bool(self.of(Severity.BLOCK) or self.scan_error)
 
 
 def analyze(
@@ -39,14 +42,18 @@ def analyze(
     store: Store,
     targets: Iterable[str] = SYSTEMS,
     profiles: Iterable[Profile] = (),
-    which: Callable[[str], object] = shutil.which,
+    which: Callable[[str], object] | None = None,
+    known: Mapping[str, str] | None = None,
+    scan: Scanner | None = None,
 ) -> Report:
-    targets = tuple(targets)
+    """`known` holds the stored secrets of this machine. `scan` replaces gitleaks in tests."""
+    targets, which = tuple(targets), which or machine.which
     variables = Variables.of(machine, {k: v for k, v in store.variables().items() if v})
     kinds = collect_markers(machine, store.markers)
     pattern = marker_pattern(kinds)
     report, names, found = Report(), [], []
     needs: dict[str, list[Item]] = {}
+    groups: list[tuple[Item, list[Piece]]] = []
     items = [i for group in collect(machine).values() for i in store.apply(group or [])]
     for item in items:
         if item.error:
@@ -61,34 +68,66 @@ def analyze(
             continue
         report.checked += 1
         parts = list(pieces(machine, item))
-        value = value_of(machine, item) if item.key else None
-        lines = commands_of(item, value)
+        groups.append((item, parts))
+        lines = commands_of(item, value_of(machine, item) if item.key else None)
         if not item.key:
             names += [(item, name) for name, _ in files_of(machine, item)]
-        for piece in parts:
-            try:
-                portable = capture_text(piece.text, variables)
-            except RoundTripError as error:
-                found.append(Finding("round-trip", Severity.BLOCK, item, str(error), piece.text))
-                continue
-            found += checks.paths(piece, portable)
-            found += checks.machine_values(piece, portable, machine.hostname)
-            found += checks.markers(piece, portable, pattern, kinds)
-            found += checks.scripts(piece)
-        if item.key:
-            try:
-                capture_value(value, variables)
-            except RoundTripError as error:
-                found.append(Finding("round-trip", Severity.BLOCK, item, str(error), "value"))
         found += _link(item, variables)
         found += checks.commands(item, lines)
         for program in checks.programs_of(item, parts, lines):
             needs.setdefault(program, []).append(item)
+    if scan is None and (program := machine.which("gitleaks")):
+        scan = gitleaks(program)
+
+    def accepted(item: Item, value: str) -> bool:
+        return store.accepts(Decision(item.file, item.key, "secret", fingerprint(value)))
+
+    result = scan_items(groups, variables, Placeholders(known or {}), accepted, scan)
+    report.secrets, report.scan_error = result.secrets, result.error
+    found += _secrets(result, known or {})
+    for piece, text in result.portable:
+        found += checks.paths(piece, text)
+        found += checks.machine_values(piece, text, machine.hostname)
+        found += checks.markers(piece, text, pattern, kinds)
+        found += checks.scripts(piece)
+    for piece, text in result.broken:
+        found.append(Finding("round-trip", Severity.BLOCK, piece.item, text, text, piece.file))
     found += checks.file_names(names)
+    found += key_findings(machine, store, items)
     found += _programs(needs, machine, targets, profiles, which)
     found += _versions(items, machine, profiles, which)
     _sort(report, store, _for_targets(found, targets, profiles))
     return report
+
+
+def _secrets(result: Scan, known: Mapping[str, str]) -> Iterator[Finding]:
+    for secret in result.secrets:
+        decided = secret.name in known or secret.value in known.values()
+        text = f"holds a secret, {masked(secret.value)}. The placeholder is {secret.name}"
+        yield Finding(
+            "secret",
+            Severity.INFO if decided else Severity.WARN,
+            secret.item,
+            text,
+            secret.value,
+            where=" > ".join(secret.key[len(secret.item.key) :]),
+            secret_name=secret.name,
+            proposal="placeholder",
+            private=True,
+        )
+    for piece, line, rule, value in result.in_text:
+        text = f"holds a secret, {masked(value)}. The rule is {rule}"
+        yield Finding(
+            "secret",
+            Severity.BLOCK,
+            piece.item,
+            text,
+            value,
+            where=piece.file or " > ".join(piece.key[len(piece.item.key) :]),
+            line=0 if piece.structured else line,
+            proposal="placeholder",
+            private=True,
+        )
 
 
 def _link(item: Item, variables: Variables) -> list[Finding]:

@@ -27,6 +27,7 @@ class Finding:
     targets: tuple[str, ...] = ()  # empty means each system
     proposal: str = ""
     private: bool = False  # a decision about it stays on this machine
+    secret_name: str = ""  # the placeholder that the analysis proposes
 
     @property
     def decision(self) -> Decision:

@@ -37,19 +37,20 @@
 
 ## 5. Key bindings
 
-- [ ] 5.1 Write the common key form and the readers for Claude Code, Herdr, and the Herdr app
-- [ ] 5.2 Write the reserved key tables for each operating system and tool
-- [ ] 5.3 Write key maps and collision checks
-- [ ] 5.4 Test if a clean `HERDR_APP_HOME` gives the default keys, then write the difference step
+- [x] 5.1 Write the common key form and the readers for Claude Code, Herdr, and the Herdr app
+- [x] 5.2 Write the reserved key tables for each operating system and tool
+- [x] 5.3 Write key maps and collision checks
+- [x] 5.4 Find the default keys, then write the difference step. A clean `HERDR_APP_HOME` stays empty until the app opens a window, so the tool reads the defaults from the program file
 
 ## 6. Secrets and vault
 
-- [ ] 6.1 Write detection with gitleaks, key names, and MCP values, with masked output
-- [ ] 6.2 Write placeholders, the keychain store, and the file fallback
-- [ ] 6.3 Write the hidden prompt, skip, and `secrets fill`
-- [ ] 6.4 Write the vault with `pyrage`: create, open, merge, and password change
-- [ ] 6.5 Test that the public `age` program opens the vault
-- [ ] 6.6 Test that no secret and no Master Password appears in output, logs, snapshot names, or git objects
+- [x] 6.1 Write detection with gitleaks, key names, and MCP values, with masked output
+- [x] 6.2 Write placeholders, the keychain store, and the file fallback
+- [x] 6.3 Write the hidden prompt, skip, and `secrets fill`
+- [x] 6.4 Write the vault with `pyrage`: create, open, merge, and password change
+- [x] 6.5 Test that the public `age` program opens the vault
+- [x] 6.6 Test that no secret and no Master Password appears in the output or in the shared configuration
+- [ ] 6.7 Repeat this test for snapshot names, logs, and git objects, after group 7 adds them
 
 ## 7. Sync engine
 
