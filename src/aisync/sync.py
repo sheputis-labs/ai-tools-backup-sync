@@ -1602,15 +1602,11 @@ class Engine:
         # A deleted binding can change a key map, so the rules come after the update.
         tree |= extras | {RULES: self._rules_text()}
         self._last_check(old_tree, tree, view)
-        stored = self._keep_values(view, tree)
+        # Also after a push that stops, only the store tells that such a value is a secret.
+        self._keep_values(view, tree)
         self.store.save()
         try:
             self.repository.publish(tree, f"Update {counted(len(changed), 'item')}")
-        except Exception:
-            # Another machine can take these names now. The values are still in the live files.
-            for name in stored:
-                self.secrets.delete(name)
-            raise
         finally:
             # The clone can go back to the last fetch, but the rules of the user stay.
             write_private(self.folder / RULES, tree[RULES])
@@ -1630,27 +1626,24 @@ class Engine:
         for unit in changed:
             self._mark_current(view.local.state, unit, view.values)
 
-    def _keep_values(self, view: View, tree: Tree) -> list[str]:
+    def _keep_values(self, view: View, tree: Tree) -> None:
         """Store the values that the repositories need. Another machine can take the name of a
         secret that did not leave this one. An earlier value stays, because it has no other
-        place. Returns the other names that are new in the store."""
+        place."""
         other = replace(self, private=not self.private).newest()
-        names, earlier = _names_in(tree, other), set(view.report.earlier.values())
-        new = []
+        names = _names_in(tree, other) | set(view.report.earlier.values())
         for secret in view.report.secrets:
             stored = self.secrets.get(secret.name)
-            if stored is None and secret.name not in names | earlier:
-                continue
-            if stored != secret.value:
+            if stored != secret.value and (stored is not None or secret.name in names):
                 self._store(secret)
-                new += [secret.name] if stored is None and secret.name not in earlier else []
-        return new
 
     def _keep_written(self, view: View, written: Iterable[Address]) -> None:
         """An item that arrived can hold a value that only another item here had. A later push
-        must know this value, also if the user changes the other item first."""
+        must know this value, also if the user changes the other item first. A new name of this
+        machine waits for the push, because another machine can take it before."""
         texts = (text for unit in written for text in texts_of(view.merged.state, unit))
         names = {name for text in texts for name in needed(text)}
+        names = (names & _names_in(view.remote.tree)) - set(view.report.earlier.values())
         for secret in view.report.secrets:
             if secret.name in names and self.secrets.get(secret.name) is None:
                 self._store(secret)

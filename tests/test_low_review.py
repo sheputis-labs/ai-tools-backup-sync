@@ -535,16 +535,16 @@ def test_numbers_that_are_passwords(pair):  # noqa: F811
     for n, name in enumerate(names):
         one.write(f".claude/skills/s{n}/x.json", {name: number})
     servers(one, **{f"m{n}": {"env": {name: number}} for n, name in enumerate(names)})
-    more = ("BOT_TOKEN", "DB_LOGIN", "SIGNING_KEY")
+    more = ("BOT_TOKEN", "DB_LOGIN", "SIGNING_KEY", "VAULTPIN")
     servers(one, **{f"m{n}": {"env": {name: number}} for n, name in enumerate(names + more)})
     left = {address[1][-1] if address[1] else address[0] for address in one.push().left}
-    assert left == {f"claude/skills/s{n}" for n in range(3)} | {f"m{n}" for n in range(6)}
+    assert left == {f"claude/skills/s{n}" for n in range(3)} | {f"m{n}" for n in range(7)}
 
 
 def test_numbers_that_are_no_passwords(pair):  # noqa: F811
     one, _ = pair
     names = {"bypass": 83625190, "compass": 83625190, "spin": 83625190, "minPassword": 83625190}
-    one.write(".claude/skills/a/x.json", names)
+    one.write(".claude/skills/a/x.json", names | {"last_pass": 1735300000, "num_pass": 123456})
     servers(one, db={"env": {"MAX_THINKING_TOKENS": 83625190, "bypass": 83625190}})
     assert one.push().left == {}
 
@@ -580,17 +580,49 @@ def test_a_pull_keeps_a_value_that_it_writes(pair, origin):  # noqa: F811
     assert tree(origin)[STORED].decode() == f"Use {token('DB_TOKEN_2')} here.\n"
 
 
-def test_a_push_that_comes_too_late_stores_no_new_name(pair, origin, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("change", ["variable", "password", "delete"])
+def test_a_new_secret_after_a_push_that_stops(pair, origin, monkeypatch, change):  # noqa: F811
     one, _ = pair
     with_token(one)
+    one.write(NOTE, f"Use {TOKEN} here.\n")
 
-    def late(self, *_):
+    def refused(self, *_):
         raise BehindError
 
     with monkeypatch.context() as patch:
-        patch.setattr(Repository, "publish", late)
+        patch.setattr(Repository, "publish", refused)
         with pytest.raises(BehindError):
             one.push()
-    assert one.engine().secrets.all() == {}
+    if change == "delete":
+        one.write(".claude.json", {"mcpServers": {}})
+    else:
+        with_token(one, "${DB_TOKEN}" if change == "variable" else "long-tok-9")
     one.push()
-    assert one.engine().secrets.get("DB_TOKEN") == TOKEN
+    assert TOKEN.encode() not in history(origin)
+    assert "Use ${aisync:secret:DB_TOKEN" in tree(origin)[STORED].decode()
+
+
+def test_a_pull_stores_no_new_name_of_this_machine(pair, origin):  # noqa: F811
+    one, two = pair
+    with_token(one)
+    one.write(NOTE, f"Use {TOKEN} here.\n" + "Line\n" * 9 + "More.\n")
+    one.push()
+    two.answers = {"hidden": "long-tok-2"}
+    two.pull()
+    with_value(two, "long-tok-3")
+    one.write(NOTE, f"Use {TOKEN} here.\n" + "Line\n" * 9 + "More text.\n")
+    one.push()
+    two.pull()
+    assert two.engine().secrets.all() == {"DB_TOKEN": "long-tok-2"}
+    # Another machine takes the next name for another secret.
+    data = {"command": "x", "env": {"TOKEN": token("DB_TOKEN_2")}}
+    stored = json.loads(tree(origin)["base/claude/.claude.json"])
+    stored["mcpServers"]["ws"] = data
+    add_file(origin, "base/claude/.claude.json", json.dumps(stored))
+    two.answers = {"hidden": "typed-it"}
+    two.pull()
+    servers = two.json(".claude.json")["mcpServers"]
+    assert servers["ws"]["env"]["TOKEN"] == "typed-it"
+    two.push()
+    assert tree(origin)[STORED].decode().startswith(f"Use {token('DB_TOKEN_3')} here.\n")
+    assert two.engine().secrets.get("DB_TOKEN_3") == "long-tok-2"

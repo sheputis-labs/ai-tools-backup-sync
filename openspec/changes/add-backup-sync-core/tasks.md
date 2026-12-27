@@ -112,3 +112,16 @@
 - [x] 13.10 `aisync remove`: name a value of the user that another machine changed, before it goes away
 - [x] 13.11 Names that differ only in case: let a push continue after the answer `l`, complete a renamed skill in one pull, and name an item that a pull leaves out
 - [x] 13.12 Correct two messages: "not sent" after a private item becomes portable, and the reason for a file that the user creates after a stopped pull
+
+## 14. Open low points of the reviews of group 13
+
+None of these points blocks a release. Each one is rare, or it leads to a question too many.
+
+- [ ] 14.1 Warn if a line gets a new variable and also a plain password in the place of the secret
+- [ ] 14.2 Find a password of two or more words in a new line that is indented below the old one, and give no warning for a new heading there
+- [ ] 14.3 Keep the note of a moved line while the other repository has a conflict or an item that waits
+- [ ] 14.4 Find an old short value in a line with a home path if the line moves in the push that changes the password
+- [ ] 14.5 Use each old line only once if two secrets have one value and both lines get new words
+- [ ] 14.6 After a push that stops, give a stored value another name if a different machine took its name
+- [ ] 14.7 Show the warning "held the secret" in `aisync check` too
+- [ ] 14.8 Settle an item whose name got a different case on two machines

@@ -47,7 +47,7 @@ _PLAIN_WORD = re.compile(
     r"true|false|yes|no|on|off|enabled|disabled|none|null|never|always|auto|default|latest", re.I
 )
 _PASSWORD_NAME = re.compile(
-    r"(?:(?<![a-z])pin|(?<!by)(?<!com)pass|pwd|passw(?:or)?d|passphrase)[_-]?\d*$", re.I
+    r"(?:(?<!s)pin|(?<!by)(?<!com)pass|pwd|passw(?:or)?d|passphrase)[_-]?\d*$", re.I
 )
 _ONE_KEY = (
     r"(?:\S|f\d{1,2}|space|enter|return|tab|esc|escape|(?:arrow[ _-]?)?(?:up|down|left|right)|home"
@@ -243,9 +243,10 @@ def _secret_number(piece: Piece) -> bool:
     if piece.key[:1] == ("pluginConfigs",):
         return _in_option(replace(piece, text=digits))
     name = _split(piece.key[-1])
-    if _PASSWORD_NAME.search(name):  # `one_time_password` is no time
-        return len(digits) > 3 and not _LIMIT.match(name)
-    if _COUNT.search(name):
+    count = _COUNT.search(name) if name.lower().endswith("pass") else _LIMIT.match(name)
+    if _PASSWORD_NAME.search(name) and not count:  # `one_time_password` is no time
+        return len(digits) > 3
+    if count or _COUNT.search(name):
         return False
     if not {"env", "headers"}.isdisjoint(piece.key[:-1]):
         return _in_env(name, digits)
@@ -729,7 +730,7 @@ def _lost(old: str, lines: list[str], block: str, few: bool) -> set[str]:
 def same_but_secret(line: str, others: Iterable[str]) -> str:
     """The line that is equal, but has another word in the place of each secret."""
     parts = _TOKEN_NAME.split(line.strip())[::2]
-    if not 1 < len(parts) < 6 or len(line) > LONG or not re.search(r"\w", "".join(parts)):
+    if not 1 < len(parts) < 4 or len(line) > LONG or not re.search(r"\w", "".join(parts)):
         return ""
     form = re.compile(r"\S+".join(map(re.escape, parts)))
     start, end = parts[0], parts[-1]
