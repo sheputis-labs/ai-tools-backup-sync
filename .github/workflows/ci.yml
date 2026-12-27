@@ -25,12 +25,12 @@ jobs:
       # The packages come as wheels, so no build script of a package runs. Then uv builds aisync.
       - run: uv sync --locked --no-build --no-install-project
       - run: uv sync --locked
-      - run: uv run --locked ruff check
-      - run: uv run --locked ruff format --check
-      - run: uv run --locked pytest
+      - run: uv run --no-sync ruff check
+      - run: uv run --no-sync ruff format --check
+      - run: uv run --no-sync pytest
       - run: uv tool install .
       - name: Set up a workstation as a guest, and remove everything again
-        run: uv run --locked python scripts/check_contractor.py "$(uv tool dir --bin)/aisync"
+        run: uv run --no-sync python scripts/check_contractor.py "$(uv tool dir --bin)/aisync"
         shell: bash
   secrets:
     runs-on: ubuntu-latest
