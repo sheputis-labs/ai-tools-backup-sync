@@ -152,8 +152,11 @@ def test_an_agent_cannot_send_an_account_item(box, monkeypatch, capsys):  # noqa
     one.settings(model="opus")
     one.write(".claude.json", {"mcpServers": {"corp": server}})
     monkeypatch.setattr(cli, "_machine", lambda: one.machine)
-    assert cli.main(["classify", "claude/.claude.json > mcpServers > corp", "sync"]) == 2
-    assert "belongs to an account" in capsys.readouterr().err
+    for cls in ("sync", "machine", "sync"):
+        assert cli.main(["classify", "claude/.claude.json > mcpServers > corp", cls]) == 2
+        assert "can leave this machine" in capsys.readouterr().err
+    assert cli.main(["classify", "claude/settings.json > model", "account"]) == 0
+    assert cli.main(["classify", "claude/settings.json > model", "machine"]) == 2
     assert cli.main(["marker"]) == 2
     monkeypatch.setattr(terminal, "attended", lambda: True)
     assert cli.main(["classify", "claude/.claude.json > mcpServers > corp", "sync"]) == 0

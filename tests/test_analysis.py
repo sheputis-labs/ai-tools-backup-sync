@@ -257,6 +257,8 @@ def test_resolve_can_limit_the_systems_and_stop(mac):
 
 def test_classify_command(mac, monkeypatch, capsys):
     monkeypatch.setattr(Machine, "current", lambda: mac)
+    assert cli.main(["classify", "claude/settings.json > newKey", "sync"]) == 2
+    monkeypatch.setattr(terminal, "attended", lambda: True)
     assert cli.main(["classify", "claude/settings.json > newKey", "sync"]) == 0
     assert cli.main(["classify", "claude/.credentials.json", "sync"]) == 2
     assert "credentials" in capsys.readouterr().err

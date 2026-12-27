@@ -136,7 +136,7 @@ This applies to Claude Code only. The tool reads these settings, and never chang
 - If the last fetch is older than 15 minutes, a separate process gets the new state. The next session shows it.
 - If Claude Code or another agent starts `aisync`, the program asks no questions. So items with code, conflicts, and items with a missing secret stay as they are. The program finds out through the variables `CLAUDECODE` and `AI_AGENT`. An agent that sets neither one, and that gives the program a terminal, looks like a user.
 - This is a limit for an agent that follows its instructions. A program that runs as your user can always change your files.
-- An agent cannot give the class `sync` to an item of an account.
+- An agent cannot give an item the class `sync` or `machine`, because the item can then leave this machine. It can give the class `account`.
 - `/aisync:push` and `/aisync:pull` start only if you type them. They show the plan first.
 
 ## Archives

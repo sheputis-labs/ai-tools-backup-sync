@@ -480,9 +480,11 @@ def run_classify(args: argparse.Namespace) -> int:
     with _engine().lock():
         store = Store.open(machine)
         item = _find(machine, store, args.item)
-        if item.cls is SyncClass.ACCOUNT and args.cls == SyncClass.SYNC:
-            terminal.require("this item belongs to an account, and it would leave this machine")
-        store.choose(item, SyncClass(args.cls))
+        wanted = SyncClass(args.cls)
+        # Values of this machine go to the private repository, so this class counts too.
+        if wanted in (SyncClass.SYNC, SyncClass.MACHINE) and wanted is not item.cls:
+            terminal.require("with this class, the item can leave this machine")
+        store.choose(item, wanted)
         store.save()
     print(f"{item.place}: {args.cls}")
     return 0
