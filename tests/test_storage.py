@@ -17,6 +17,7 @@ from aisync.archive import ArchiveError, unpack
 from aisync.connect import Connector, InitStopped
 from aisync.github import GitHub, GitHubError, accounts
 from aisync.model import Item, SyncClass
+from aisync.repository import BehindError
 from aisync.secretstore import SecretStore
 from aisync.store import Connection, Store, StoreError
 from aisync.sync import Engine, Stopped, SyncError
