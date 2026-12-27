@@ -571,6 +571,9 @@ class Engine:
                     old = any(True for _ in each.remote.state.under(area))
                     text = "in its version from the repository" if old else "not in the archive"
                     self.say(f"  {text}: {label(area)}: {reason}")
+        for item in view.report.local_only if full else ():
+            if item.key[:1] == ("hooks",) and item.cls is not SyncClass.REINSTALL:
+                self.say(f"  not in the archive: {item.place}: {item.cls} hooks have no name")
         if warnings := view.report.of(Severity.WARN):
             self.say(f"{len(warnings)} warnings. Details: aisync check")
         self._own_rules(view)

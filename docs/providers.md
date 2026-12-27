@@ -27,10 +27,11 @@ Nothing leaves your machine before you run `aisync init` and `aisync push`. "Syn
 
 `aisync classify` and `aisync resolve` change the class of an item. The class of an item that can hold credentials cannot change. State of a tool, for example its history, can never sync.
 
-Your decisions go to the repository, so that you answer one time. Two kinds of decisions stay on each machine:
+Most decisions go to the repository, so that you answer one time. These decisions stay on each machine:
 
 - An item that stays local or has no class by default. If another machine syncs it, this machine asks you first. An exception is an item without a class that a pull wrote after you accepted the plan.
 - A decision that a text is not a secret, not a marker, or not a value of this machine.
+- A decision that an item stays local, and a decision about a program that is missing on one machine. They can name private things.
 
 A marker is a term that must not leave this machine, for example a client name. The tool finds your email address, GitHub accounts, host name, and git organizations by itself. Add other terms with `aisync marker`. The list stays on this machine.
 
@@ -43,7 +44,7 @@ This applies to all three tools.
 - A push and a pull show a plan first. `--dry-run` stops after the plan.
 - Changes on two machines join by key, by line, or by list entry. If both machines changed the same place, the pull asks you. Your file never gets conflict marks.
 - Content that can run code needs your approval in a terminal, and `--yes` does not count. Examples are hooks, the status line, MCP servers, skills, mods, permission rules, and environment values. The question shows the complete change, with the real folders in place of the variables.
-- A change that removes a limit needs your approval too, each time. Examples are permission rules, a hook, the sandbox settings, and a plugin that is turned on again.
+- A change that removes a limit needs your approval too, each time. Examples are the removal of a `deny` rule or a hook, another permission mode, a change of the sandbox, and a plugin that is turned on again.
 - A push checks all items before it sends them. If an item has a problem, the push leaves it out, continues with the others, and ends with an exit code that is not zero. Without a terminal, an open warning also stops its item. A warning about an older tool on another machine does not.
 - A pull names problems of the new content on this machine: folders and programs that do not exist here, commands of another system, and keys that this system does not get.
 - Before each write, the tool keeps a copy of the old file. `aisync undo` brings back the files of the last pull. The tool keeps 20 snapshots.
@@ -53,7 +54,7 @@ This applies to all three tools.
 - A file that aisync cannot read is not a deleted file. Examples are a closed folder, a configuration file with a syntax error, and a plugin with a damaged `plugin.json`.
 - A pull never deletes a file outside the folder of a tool, and never the source folder of a plugin that you develop.
 - If a file is at the place of a new item, and the tool did not compare it, the pull leaves both as they are. This includes names that differ only in case.
-- A repository or an archive cannot write to places that hold credentials or that start programs, for example `~/.ssh`, `~/.zshrc`, or `~/Library/LaunchAgents`.
+- A repository or an archive cannot write to places that hold credentials or that start programs, for example `~/.ssh`, `~/.zshrc`, or `~/Library/LaunchAgents`. A script in `~/bin` or `~/.local/bin` can arrive after your approval, because a status line can live there.
 - Images and sounds sync without a secret scan. Any other binary file gives a warning, because the tool cannot search it. Text that is not UTF-8 is searched, but its paths and secrets cannot change for another machine.
 - The markers also count in names of files, servers, and variables. If you accept a marker, only that line or name is accepted.
 - Before anything leaves the machine, a last check searches the final files and their names for stored secrets and markers.
@@ -76,7 +77,7 @@ This applies to all three tools. It is optional, and the tool asks before it cre
 | Content | When it goes to the second repository |
 |---|---|
 | One account item, for example a memory folder | After `aisync opt-in ITEM --role ROLE` |
-| Values of this machine | With each push, after you connect the second repository. They return only to the same machine |
+| Values of this machine | With each push, after you connect the second repository. They return only to the same machine. A single hook has no name, so it has no backup |
 | Name, system, roles, tool versions, and missing common programs of each machine | With each push |
 | The encrypted vault | With each push, after `aisync secrets backup` |
 
@@ -93,7 +94,7 @@ This applies to all three tools. An archive needs no GitHub account.
 - `aisync export FILE` writes the items that sync. It holds the names of secrets, but no values. Without `gitleaks`, the export stops.
 - If a problem stops an item, the archive holds the version from the repository, or no version. The command names the item and ends with an exit code that is not zero.
 - `--with-secrets` adds the values in an encrypted vault.
-- `--full` adds account items and values of this machine, after a list and a question. The complete file is encrypted with your password. The public `age` program opens it too.
+- `--full` adds account items and values of this machine, after a list and a question. It names the hooks and the project MCP servers that it leaves out. The complete file is encrypted with your password. The public `age` program opens it too.
 - Credentials and state are never in an archive.
 - `aisync restore FILE` works like a pull, with the same questions and the same undo. `--only ITEM` restores one item.
 - If one file in the archive was changed, the restore stops and writes nothing.
@@ -113,7 +114,9 @@ This applies to all three tools.
 This applies to all three tools.
 
 - The repository gets a placeholder such as `${aisync:secret:NAME}`, and never the value. The value stays in the keychain of the machine. Without a keychain, it goes to a file that only you can read.
-- The tool looks at key names, MCP `env`, `headers`, arguments, and web addresses. It also runs `gitleaks` on all text. Without `gitleaks`, a push stops.
+- The tool looks at key names, MCP `env`, `headers`, arguments, and web addresses. It does this also in complete JSON and TOML files, for example in the `.mcp.json` of a plugin. It also runs `gitleaks` on all text. Without `gitleaks`, a push stops.
+- In MCP `env`, plain words such as `us-east-1` or `production` are not secrets, unless the name says so. All other values get a placeholder.
+- No detection is complete. Read the plan of the first push.
 - A secret in plain text, for example in `CLAUDE.md`, stops the push until you decide.
 - A pull and a restore take missing values from the vault first, and then ask for the others with hidden input. You can skip a value. The items that need it then stay as they are.
 - `aisync secrets fill` asks for the values that are still missing, also after a restore from an archive.
@@ -143,7 +146,7 @@ The tool decides these items by their content:
 | `enabledPlugins`, `extraKnownMarketplaces`, and `pluginConfigs` | Sync if the marketplace is public. All others stay local. An enabled and a disabled plugin both keep their state |
 | A marketplace that is a folder on this machine | Stays local. For the source files of each plugin in it, you decide first |
 | Self-made plugins and mods in `dev-mods/` | Sync as source files. On another machine they go to `aisync-plugins/`, and Claude Code loads them at its next start |
-| MCP servers of the user | A local command syncs. If its address, an argument, or a variable names a private host, it stays local. For another remote server, you decide first |
+| MCP servers of the user | A local command syncs. If its address, an argument, or a variable names a private host, it stays local. This includes an address that is only a variable. For another remote server, and for a server that `ssh` starts, you decide first |
 | MCP servers of one project | Stay local, and have no backup in the second repository |
 | `enabledPlugins` and `pluginConfigs` of a self-made plugin or a skill | Follow the class of that plugin or skill |
 
@@ -152,7 +155,7 @@ Important:
 - Sign in to Claude Code again on each machine. Credentials never sync.
 - Memories stay local by default, because they can hold private facts. They have no backup until you opt in.
 - Claude Code downloads the enabled plugins at start, so the plugin cache does not sync.
-- To find out if a marketplace is public, the tool asks GitHub, GitLab, Bitbucket, or Codeberg without a sign-in. The commands `check`, `resolve`, `push`, `pull`, and `export` do this one time each day. Other hosts count as private.
+- To find out if a marketplace is public, the tool asks GitHub, GitLab, Bitbucket, or Codeberg without a sign-in. The commands `check`, `resolve`, `push`, `pull`, and `export` do this one time each day. Other hosts count as private. An answer counts for 30 days.
 - To sync a private marketplace, run `aisync classify "claude/settings.json > extraKnownMarketplaces > NAME" sync`. Its plugins follow.
 - Claude Code keeps sensitive plugin options in its own store. `aisync check` names them. Set them on each machine with `claude plugin configure`.
 - If two machines have different skills with the same name, the pull asks which one to keep. It never mixes their files.
@@ -192,7 +195,7 @@ Folder: `~/.config/herdr-app`, or the folder in `HERDR_APP_HOME`. The Windows fo
 <!-- rules:herdr-app -->
 | Result | Items |
 |---|---|
-| Syncs | `settings.json` (can name programs and files)<br>`programs.json`<br>`AGENTS.local.md`<br>`shared.json > layout` |
+| Syncs | `AGENTS.local.md`<br>`shared.json > layout`<br>`settings.json > zoom`<br>`settings.json > sounds`<br>`settings.json > theme`<br>`settings.json > colors`<br>`settings.json > appearance`<br>`settings.json > font`<br>`settings.json > font_size`<br>`settings.json > font_weight`<br>`settings.json > font_weight_bold`<br>`settings.json > ui_font`<br>`settings.json > font_ligatures`<br>`settings.json > minimum_contrast`<br>`settings.json > pane_scrollbars`<br>`settings.json > terminal_line_height`<br>`settings.json > terminal_cell_width`<br>`settings.json > terminal_scroll_speed`<br>`settings.json > terminal_opacity`<br>`settings.json > terminal_padding`<br>`settings.json > worktrees`<br>`settings.json > core`<br>`settings.json > option_as_alt`<br>`settings.json > clipboard_write`<br>`settings.json > copy_on_select`<br>`settings.json > telemetry`<br>`programs.json > programs`<br>`programs.json > shells`<br>`programs.json > interpreters` |
 | You decide first | `keys.json` (cannot tell if this shipped file has changes)<br>`themes/*` (cannot tell if this shipped file has changes)<br>`mods/*`<br>`layouts/*` |
 | Never syncs | `AGENTS.md`<br>`CLAUDE.md`<br>`*.d.ts`<br>`fonts` (font files do not sync)<br>`frame`<br>`icons`<br>`view.json`<br>`window.json`<br>`windows.json`<br>`seen.json`<br>`installed.json`<br>`data`<br>`telemetry`<br>`update-notes*`<br>`*.sock`<br>`*.error`<br>`*.reset-*`<br>`*.corrupt-*`<br>`.DS_Store`<br>`shared.json > *` (state of this machine) |
 <!-- end -->
@@ -221,7 +224,7 @@ Important:
 - Mods, `programs.json`, and the setting `core` can start programs. A pull asks for approval. It does not ask for look settings, for example a font.
 - Sounds, icons, and images in the Herdr folder sync if a setting, a layout, or `programs.json` names them. For a file in another folder of your home folder, you decide first on each machine. A setting from another machine can then never send one of your pictures.
 - Sounds that `config.toml` of the terminal version names do not sync.
-- `settings.json` and `programs.json` sync as complete files. A setting that this version of aisync does not know gives a warning.
+- `settings.json` and `programs.json` sync by key. A setting that this version of aisync does not know waits for your decision.
 - Font files never sync, also not inside a mod. If a machine does not have a font that a layout or a setting names, the check and the pull report it.
 - Herdr adds `jsconfig.json` and `gpui-kit.d.ts` to mod folders. The tool ignores these files.
 

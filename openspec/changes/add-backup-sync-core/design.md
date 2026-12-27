@@ -16,7 +16,7 @@ Five facts shape the design:
 
 - A new machine reaches a working setup with one command and a list of the remaining manual steps.
 - A change on one machine reaches the others without breakage, and the user sees every risk before a write.
-- Each portability decision is made once and stored.
+- Each portability decision is made once and stored. A decision that a text is not a secret is an exception: each machine makes it, see decision 19.
 - Each write can be undone.
 
 **Non-Goals:**
@@ -40,7 +40,7 @@ Alternatives: symlinks into a repository, or `~/.claude` as a git repository. Re
 | Class | Meaning |
 |---|---|
 | `sync` | Goes to the repository and to every machine |
-| `machine` | Stays on the machine. With the private repository, it is backed up and returns only to the same machine |
+| `machine` | Stays on the machine. With the private repository, it is backed up and returns only to the same machine. A single hook has no name, so it has no backup |
 | `account` | Belongs to an account, an employer, or a client. Stays on the machine unless the user opts in |
 | `ask` | Is unknown. The user picks a class once |
 | `reinstall` | Does not sync. The owner program installs it again, and a pull names the command |
@@ -65,7 +65,7 @@ Each path finding has one of these resolutions:
 
 The order is base, operating system, role, machine. A later layer wins. JSON and TOML files merge by key. Text files use a full replacement in a layer. Roles are names that the user picks, for example `personal` and `work`. A role also limits what a machine receives.
 
-When the user changes a value that comes from a layer, the push writes the change to that layer. A new key goes to the base layer. The tool writes the operating system layer by itself for keys that only one system has. For another difference between systems, the user puts a file or a key in `layers/os/<os>` of the repository. No command does this in the first version.
+When the user changes a value that comes from a layer, the push writes the change to that layer. A new key goes to the base layer. The tool writes the operating system layer by itself only for key bindings that one system has. For another difference between systems, the user puts a file or a key in `layers/os/<os>` of the repository. No command does this in the first version.
 
 ### 5. Key bindings
 
@@ -121,7 +121,7 @@ Each machine keeps the last synced version as the base, in `~/.local/state/aisyn
 
 A conflict never puts conflict markers in a live file. The live file stays as it is until the user picks local, remote, or an edited result. A pull with one conflict still applies the other items.
 
-On the first pull, no base exists. The tool shows each difference and asks. A deletion spreads only if the base has the item. If a push deletes more than 5 items or a whole tool folder is missing, the tool stops and asks.
+On the first pull, no base exists. The tool shows each difference and asks. A deletion spreads only if the base has the item. If a push deletes more than 5 items, the tool stops and asks. If a whole tool folder is missing, the tool deletes nothing and names `aisync pull`.
 
 ### 9. Safe writes
 
@@ -139,7 +139,7 @@ A pull compares each executable item with the last approved hash on this machine
 
 The question shows the live text, so a variable cannot hide a part of a command. A value of a variable cannot hold a character that a shell reads as a command. A shared value counts only if it is a folder below the home folder.
 
-A change that takes a limit away needs approval each time, with no stored hash. This covers the removal of permission rules, hooks, sandbox settings, and scripts that a setting names. It also covers a plugin that is turned on again.
+A change that takes a limit away needs approval each time, with no stored hash. This covers the removal of a `deny` or `ask` rule, another permission mode, each change of the sandbox, and the removal of a hook or of a script that a setting names. An approval of the same content from an earlier time does not count. It also covers a plugin that is turned on again.
 
 ### 11. Two repositories, one of them optional
 
@@ -188,7 +188,7 @@ The class `account` covers these items:
 
 Portable files can also hold account content in prose. For example, a skill can name a client. So the tool builds a list of markers from this machine: email addresses, GitHub account names, organization names in git remotes, host names, and terms that the user adds. A marker in a portable item is a `block` finding until the user removes it, accepts it, or moves the text to an account item. The list itself is sensitive, so it stays on the machine and never enters the portable repository.
 
-`status` lists the items that stay local, so the user knows that they have no backup. An opt-in is for one item and needs a role, for example `personal`. One hook has no fixed name, so it cannot be opted in.
+`status` gives the number of items that stay local, so the user knows that they have no backup. `aisync inventory` lists them. An opt-in is for one item and needs a role, for example `personal`. One hook has no fixed name, so it cannot be opted in.
 
 Claude Code names a project folder after its full path, so the name holds the user name. The portable form uses `projects/@home-...` for a project in the home folder. The memory of a project then reaches the correct folder on another machine.
 
@@ -220,7 +220,7 @@ A marketplace is public if one of four public hosts gives its content without a 
 
 Build output does not sync, unless a file of the plugin names it, for example `dist/server.js`.
 
-Styling means Claude Code themes, output styles, and status line, plus Herdr themes, layouts, icons, sounds, fonts, and colors. The tool does not copy font files, because of licenses. It reports a font that is missing on the target. A sound or an icon that a setting names moves with the setting.
+Styling means Claude Code themes, output styles, and status line, plus Herdr themes, layouts, icons, sounds, fonts, and colors. The tool does not copy font files, because of licenses. It reports a font that is missing on the target. A sound or an icon that a setting of the Herdr app names moves with the setting. A sound that `config.toml` of the terminal names does not move, because the user can select it again with one line.
 
 ### 18. Native Windows from the first version
 
@@ -293,7 +293,7 @@ ai-tools-config-private     optional
 - [Claude Code rewrites `settings.json` during a pull] → The compare step before each write.
 - [Client data flows from a workstation to the personal repository] → Guest mode has no push.
 - [A company forbids personal tools or personal configuration] → The tool states this at guest setup. The user must follow the company rules.
-- [`machine` and `account` items have no backup by default] → `status` lists them, and the private repository is one step away.
+- [`machine` and `account` items have no backup by default] → `status` gives their number, and the private repository is one step away.
 - [The approval step becomes a habit] → Approval appears only for a changed hash, or for a change that takes a limit away.
 
 ## Migration Plan

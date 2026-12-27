@@ -14,7 +14,7 @@ from .adapter import Rule, find, load_adapter
 from .checks import bad_name
 from .herdr import is_media
 from .model import SyncClass
-from .state import MISSING, Address, Blob, State
+from .state import MISSING, Address, Blob, State, equal
 
 ADAPTERS = {name: load_adapter(name) for name in ("claude", "herdr", "herdr-app")}
 _MEMORY = re.compile(r"claude/(projects/[^/]+/memory|agent-memory)/")
@@ -74,8 +74,9 @@ def label(unit: Address) -> str:
 _CLOSED = re.compile(
     r"\.(ssh|aws|azure|gnupg|gpg|docker|kube|netrc|npmrc|pypirc|pgpass|git-credentials|gitconfig"
     r"|claude|claude\.json|codex|cursor|password-store|vault-token|terraformrc|bash\w*|zsh\w*"
-    r"|profile|z?login|z?logout|inputrc|xinitrc|xprofile|xsession\w*)"
-    r"|\.config/(gh|gcloud|git|herdr|herdr-app|fish|systemd|autostart|op|rclone)"
+    r"|profile|z?login|z?logout|inputrc|xinitrc|xprofile|xsession\w*|g?vimrc|vim|emacs\w*|tmux\S*"
+    r"|m2|cargo|gradle|npm|gem)"
+    r"|\.config/(gh|gcloud|git|herdr|herdr-app|fish|systemd|autostart|op|rclone|nvim|tmux)"
     r"|\.local/(state|share)|_netrc|appdata/(roaming|local/programs)"
     r"|library/(?!sounds$|mobile documents$)[^/]+|documents/powershell"
     r"|documents/windowspowershell"
@@ -175,6 +176,22 @@ def unit_needs_approval(state: State, unit: Address) -> bool:
 
 
 _GUARDS = {"permissions", "hooks", "sandbox"}
+_GRANTS = {"allow", "additionalDirectories"}  # less of these is stricter
+
+
+def _lost(old: Any, new: Any) -> bool:
+    """True if something of the old value is not in the new one."""
+    if equal(old, new):
+        return False
+    if isinstance(old, Mapping) and isinstance(new, Mapping):
+        return any(k not in _GRANTS and _lost(v, new.get(k, MISSING)) for k, v in old.items())
+    if isinstance(old, list) and isinstance(new, list):
+        return any(not any(equal(a, b) for b in new) for a in old)
+    return True
+
+
+def _mode(value: Any) -> Any:
+    return value.get("defaultMode") if isinstance(value, Mapping) else None
 
 
 def takes_guard_away(old: State, new: State, unit: Address) -> bool:
@@ -182,9 +199,15 @@ def takes_guard_away(old: State, new: State, unit: Address) -> bool:
     file, key = unit
     if extensions.switched(unit):
         return old.get(unit) is False and new.get(unit) is True
-    gone = {f for f, _ in old.under(unit)} - {f for f, _ in new.under(unit)}
     if key:
-        return bool(gone) and file == "claude/settings.json" and key[0] in _GUARDS
+        if file != "claude/settings.json" or key[0] not in _GUARDS:
+            return False
+        before, after = old.get(unit), new.get(unit)
+        if before is MISSING or equal(before, after) or key[-1] in _GRANTS:
+            return False
+        # A change of the sandbox or of the mode can remove a limit without a missing entry.
+        return key[0] == "sandbox" or _lost(before, after) or _mode(before) != _mode(after)
+    gone = {f for f, _ in old.under(unit)} - {f for f, _ in new.under(unit)}
     folder = file.split("/")[1]
     scripts = folder not in ("skills", "agents", "commands", "workflows", extensions.AREA, "mods")
     return scripts and any(needs_approval((f, ()), old.get((f, ()))) for f in gone)

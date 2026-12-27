@@ -192,12 +192,6 @@ def encoding(piece: Piece) -> Iterator[Finding]:
         yield Finding("encoding", WARN, piece.item, text, piece.file, piece.file)
 
 
-def unknown_settings(item: Item, data: object, known: set[str]) -> Iterator[Finding]:
-    for name in sorted(set(data) - known) if isinstance(data, Mapping) else ():
-        text = f"has a setting that this version of aisync does not know: {name}"
-        yield Finding("unknown-setting", WARN, item, text, name, name, private=True)
-
-
 def scripts(piece: Piece) -> Iterator[Finding]:
     """Script types, options, and line endings."""
     if not piece.script:

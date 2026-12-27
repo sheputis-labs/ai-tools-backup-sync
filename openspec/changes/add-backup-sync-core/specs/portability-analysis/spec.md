@@ -19,7 +19,7 @@ A `block` finding SHALL stop the write of its item. A `warn` finding SHALL need 
 - **THEN** the four items continue, the blocked item stays unchanged, and the exit code is not zero
 
 ### Requirement: Target selection
-The system SHALL check a push against macOS, Linux, and Windows, and against each registered machine. It SHALL check the new content of a pull or a restore against the current machine and SHALL name each problem in the plan. The user SHALL be able to select one target: `macos`, `linux`, `wsl`, or `windows`.
+The system SHALL check a push against macOS, Linux, and Windows, and against each registered machine. It SHALL check the new content of a pull or a restore against the current machine and SHALL name each problem in the plan: paths, commands, scripts, programs, servers, fonts, and keys that this system does not get. The user SHALL be able to select one target: `macos`, `linux`, `wsl`, or `windows`.
 
 #### Scenario: Windows target from macOS
 - **WHEN** the user runs `aisync check --target windows` on macOS

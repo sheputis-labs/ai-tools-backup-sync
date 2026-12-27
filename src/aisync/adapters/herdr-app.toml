@@ -6,10 +6,9 @@ default = "~/.config/herdr-app"
 
 [[path]]
 match = "settings.json"
-class = "sync"
+class = "ask"
 group = "styling"
-note = "can name programs and files"
-executable = true
+keys = "json"
 
 [[path]]
 match = "keys.json"
@@ -25,9 +24,9 @@ note = "cannot tell if this shipped file has changes"
 
 [[path]]
 match = "programs.json"
-class = "sync"
+class = "ask"
 group = "styling"
-executable = true
+keys = "json"
 
 [[path]]
 match = "AGENTS.local.md"
@@ -134,3 +133,37 @@ group = "styling"
 match = ["*"]
 class = "never"
 note = "state of this machine"
+
+# A setting without a rule waits for a decision of the user.
+[keys]
+"settings.json" = [
+  { match = ["zoom"], class = "sync", group = "styling" },
+  { match = ["sounds"], class = "sync", group = "styling" },
+  { match = ["theme"], class = "sync", group = "styling" },
+  { match = ["colors"], class = "sync", group = "styling" },
+  { match = ["appearance"], class = "sync", group = "styling" },
+  { match = ["font"], class = "sync", group = "styling" },
+  { match = ["font_size"], class = "sync", group = "styling" },
+  { match = ["font_weight"], class = "sync", group = "styling" },
+  { match = ["font_weight_bold"], class = "sync", group = "styling" },
+  { match = ["ui_font"], class = "sync", group = "styling" },
+  { match = ["font_ligatures"], class = "sync", group = "styling" },
+  { match = ["minimum_contrast"], class = "sync", group = "styling" },
+  { match = ["pane_scrollbars"], class = "sync", group = "styling" },
+  { match = ["terminal_line_height"], class = "sync", group = "styling" },
+  { match = ["terminal_cell_width"], class = "sync", group = "styling" },
+  { match = ["terminal_scroll_speed"], class = "sync", group = "styling" },
+  { match = ["terminal_opacity"], class = "sync", group = "styling" },
+  { match = ["terminal_padding"], class = "sync", group = "styling" },
+  { match = ["worktrees"], class = "sync", group = "styling" },
+  { match = ["core"], class = "sync", group = "settings", executable = true },
+  { match = ["option_as_alt"], class = "sync", group = "settings", executable = true },
+  { match = ["clipboard_write"], class = "sync", group = "settings", executable = true },
+  { match = ["copy_on_select"], class = "sync", group = "settings", executable = true },
+  { match = ["telemetry"], class = "sync", group = "settings", executable = true },
+]
+"programs.json" = [
+  { match = ["programs"], class = "sync", group = "styling", executable = true },
+  { match = ["shells"], class = "sync", group = "styling", executable = true },
+  { match = ["interpreters"], class = "sync", group = "styling", executable = true },
+]

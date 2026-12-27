@@ -11,10 +11,12 @@ from typing import Any
 
 from . import checks, extensions
 from .adapter import load_adapter
-from .content import Piece, files_of, left_out, names_of, pieces, strings, value_of
+from .claude import mcp_class
+from .content import Piece, files_of, left_out, names_of, pieces, value_of
+from .documents import DocumentError, parse, strings
 from .extensions import read_json
 from .findings import SYSTEMS, Finding, Severity
-from .herdr import KNOWN_SETTINGS, app_fonts
+from .herdr import app_fonts
 from .inventory import collect, locate
 from .keycheck import key_findings
 from .machine import Machine
@@ -98,12 +100,11 @@ def analyze(
         found += checks.servers(item, parts, servers)
         found += checks.left_out(item, *left_out(machine, item))
         if item.tool == "herdr-app" and item.group == "styling" and item.path.endswith(".json"):
-            data = value if item.key else read_json(locate(machine, item))
+            data = {item.key[-1]: value} if item.key else read_json(locate(machine, item))
             if checks.named_fonts(data):
                 found += checks.fonts(item, data, app_fonts(machine), _system(machine))
-        if item.tool == "herdr-app" and item.path in KNOWN_SETTINGS:
-            data = read_json(locate(machine, item))
-            found += checks.unknown_settings(item, data, KNOWN_SETTINGS[item.path])
+        for piece in parts:
+            found += _plugin_servers(piece)
         folder = None
         if item.key[:1] == ("enabledPlugins",) and value is True:
             folder = extensions.installed_folder(machine, item.key[1])
@@ -199,6 +200,24 @@ def _secrets(result: Scan, known: Mapping[str, str]) -> Iterator[Finding]:
             proposal="placeholder",
             private=True,
         )
+
+
+def _plugin_servers(piece: Piece) -> Iterator[Finding]:
+    """The servers in the files of a plugin sync with the plugin, so they have no own class."""
+    if piece.structured or not piece.name.endswith((".mcp.json", ".claude-plugin/plugin.json")):
+        return
+    try:
+        data = parse(piece.text, "json").data
+    except DocumentError:
+        return
+    servers = data.get("mcpServers", data if piece.name.endswith(".mcp.json") else {})
+    for name, server in servers.items() if isinstance(servers, Mapping) else ():
+        cls, note = mcp_class(server)
+        if cls is not SyncClass.SYNC:
+            text = f"holds the MCP server {name}: {note}"
+            yield Finding(
+                "server", Severity.WARN, piece.item, text, name, piece.file, proposal="account"
+            )
 
 
 def _link(item: Item, variables: Variables, machine: Machine) -> list[Finding]:

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from . import extensions
 from .adapter import find, load_adapter, walk_file, walk_folder
-from .documents import DocumentError, load
+from .documents import DocumentError, load, strings
 from .machine import Machine
 from .model import Item, SyncClass
 from .visibility import address
@@ -98,7 +98,7 @@ def _mcp_servers(file: Path) -> Iterator[Item]:
     data = _data(file)
     servers = data.get("mcpServers")
     for name, server in (servers if isinstance(servers, Mapping) else {}).items():
-        cls, note = _mcp_class(server)
+        cls, note = mcp_class(server)
         key = ("mcpServers", name)
         yield Item("claude", ".claude.json", cls, "mcp", key, note, executable=True)
     projects = data.get("projects")
@@ -110,10 +110,23 @@ def _mcp_servers(file: Path) -> Iterator[Item]:
             yield Item("claude", ".claude.json", SyncClass.ACCOUNT, "mcp", key, note, True)
 
 
-def _mcp_class(server: object) -> tuple[SyncClass, str]:
+_PRIVATE_NAME = re.compile(
+    r"(?<![\w.-])(?:[\w-]+\.)+(?:local|internal|lan|corp|home\.arpa)(?![\w-]|\.\w)", re.I
+)
+_REMOTE_SHELL = re.compile(r"(?:^|[\s/])(?:ssh|mosh)(?:\.exe)?(?:\s|$)", re.I)
+
+
+def mcp_class(server: object) -> tuple[SyncClass, str]:
     parts = server if isinstance(server, Mapping) else {}
-    if any(is_private_host(url) for url in _addresses(parts)):
+    addresses, url = list(_addresses(parts)), parts.get("url")
+    if isinstance(url, str) and not list(_addresses(url)):
+        addresses.append(url)  # a variable, or no `https://`, so nobody can tell the host
+    texts = [text for _, text in strings(parts)]
+    if any(is_private_host(a) for a in addresses) or any(_PRIVATE_NAME.search(t) for t in texts):
         return SyncClass.ACCOUNT, "private host"
+    started = [t for name in ("command", "args") for _, t in strings(parts.get(name))]
+    if any(_REMOTE_SHELL.search(t) for t in started):
+        return SyncClass.ASK, "runs on another machine"
     if any(_addresses({k: parts[k] for k in ("url", "args", "command") if k in parts})):
         return SyncClass.ASK, "a remote server can belong to a company account"
     return SyncClass.SYNC, ""

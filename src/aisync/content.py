@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .documents import DocumentError, get_path, load
+from .documents import DocumentError, get_path, load, strings
 from .fonts import SUFFIXES
 from .herdr import GENERATED
 from .inventory import locate
@@ -175,16 +175,3 @@ def _keys(value: Any) -> Iterator[str]:
     elif isinstance(value, list):
         for child in value:
             yield from _keys(child)
-
-
-def strings(value: Any, key: tuple[str, ...]) -> Iterator[tuple[tuple[str, ...], str]]:
-    if isinstance(value, str):
-        yield key, value
-    elif isinstance(value, Mapping):
-        for name, child in value.items():
-            if "/" in name or "\\" in name:
-                yield (*key, name), name
-            yield from strings(child, (*key, name))
-    elif isinstance(value, list):
-        for number, child in enumerate(value):
-            yield from strings(child, (*key, str(number)))

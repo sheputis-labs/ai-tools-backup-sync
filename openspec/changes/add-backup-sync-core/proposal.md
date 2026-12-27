@@ -11,7 +11,7 @@ The owner uses macOS, Windows, and Linux. The main test case is a contractor who
 - Keep items that belong to an account, an employer, or a client out of the sync by default.
 - Add a one-command setup for a new workstation, with a read-only guest mode and a clean removal.
 - Add an analysis step that runs before each push, pull, and restore. It finds hardcoded paths, key binding problems, shell and platform problems, missing programs, and secrets.
-- Add rules that resolve each finding once: path variables, key maps, and separate values for an operating system, a role, or a machine.
+- Add rules that resolve each finding once: path variables, key maps, and items for some operating systems, one role, or one machine. The repository can also hold separate values for an operating system. A command for them follows later.
 - Add secret handling. Secrets become named placeholders. A restore or pull asks the user for each missing value. An optional vault, encrypted with a Master Password, backs up the values.
 - Add push, pull, status, three-way merge, conflict handling, snapshots, and undo.
 - Store the configuration in a private GitHub repository, with checks on the account and on the visibility.

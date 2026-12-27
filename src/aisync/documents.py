@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -79,3 +79,17 @@ def set_path(data: MutableMapping[str, Any], key: tuple[str, ...], value: Any) -
             child = data[part]  # tomlkit stores its own table object
         data = child
     data[key[-1]] = value
+
+
+def strings(value: Any, key: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], str]]:
+    """Each text in a value, with its key path. A key with a path in it counts too."""
+    if isinstance(value, str):
+        yield key, value
+    elif isinstance(value, Mapping):
+        for name, child in value.items():
+            if "/" in name or "\\" in name:
+                yield (*key, name), name
+            yield from strings(child, (*key, name))
+    elif isinstance(value, list):
+        for number, child in enumerate(value):
+            yield from strings(child, (*key, str(number)))

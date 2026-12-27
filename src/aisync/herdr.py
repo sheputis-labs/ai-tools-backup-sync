@@ -22,16 +22,6 @@ MEDIA = {
 }
 LARGEST_MEDIA = 10 * 1024 * 1024
 _FILE_KEYS = {"image", "preview", "icon", "done", "blocked"}
-KNOWN_SETTINGS = {
-    "settings.json": {
-        *("zoom", "sounds", "core", "worktrees", "font", "font_size", "font_weight"),
-        *("font_weight_bold", "ui_font", "font_ligatures", "theme", "colors", "appearance"),
-        *("option_as_alt", "minimum_contrast", "clipboard_write", "copy_on_select"),
-        *("pane_scrollbars", "telemetry", "terminal_line_height", "terminal_cell_width"),
-        *("terminal_scroll_speed", "terminal_opacity", "terminal_padding"),
-    },
-    "programs.json": {"programs", "shells", "interpreters"},
-}
 GENERATED = {".DS_Store", "jsconfig.json", "gpui-kit.d.ts", "herdr.d.ts"}
 
 
@@ -90,15 +80,18 @@ def _with_linked_files(
     items: list[Item], root: Path, machine: Machine, shipped: Shipped
 ) -> list[Item]:
     """Add the sounds, icons, and images that a styling item names."""
-    result = {i.path: i for i in items}
+    result = {i.path: i for i in items if not i.key}
     for owner in items:
-        if owner.cls is not SyncClass.SYNC or owner.group != "styling" or owner.key:
+        if owner.cls is not SyncClass.SYNC or owner.group != "styling":
             continue
-        for text in _file_names(_json(root / owner.path)):
+        data = _json(root / owner.path)
+        if owner.key:
+            data = {owner.key[0]: data.get(owner.key[0])}
+        for text in _file_names(data):
             file = Path(os.path.normpath(root / machine.expand(text)))
             if file.is_file():
                 _add_linked(result, root, machine, shipped, file, f"named by {owner.path}")
-    return list(result.values())
+    return [*(i for i in items if i.key), *result.values()]
 
 
 def _json(file: Path) -> object:

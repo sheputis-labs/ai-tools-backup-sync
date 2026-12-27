@@ -10,6 +10,10 @@ Each row is one OpenSpec change. The order can change after the open questions i
 | 4 | `add-auto-sync` | Background push of safe items, optional pull of items without code |
 | 5 | `add-secret-providers` | Bitwarden and 1Password as sources for placeholders |
 
+## Next small steps
+
+- A command that stores a separate value for one operating system, for example another status line on Windows. Until then, the user puts the value in `layers/os/<os>` of the repository.
+
 ## Ideas without a plan
 
 - A Herdr mod that shows the sync state.

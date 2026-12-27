@@ -3,7 +3,7 @@
 import argparse
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -206,10 +206,18 @@ def _ask_roles(store: Store) -> None:
     if not known:
         return
     print(f"The private repository has items for these roles: {', '.join(known)}")
-    for role in input("Roles of this machine, with commas (empty for none): ").split(","):
-        if role.strip():
-            store.add_role(role.strip())
-    store.save()
+    text = input("Roles of this machine, with commas (empty for none): ")
+    roles = [role.strip() for role in text.split(",") if role.strip()]
+    if roles:
+        _change(lambda store: [store.add_role(role) for role in roles])
+
+
+def _change(action: Callable[[Store], object]) -> None:
+    """A push or a pull in another window saves the store at its end, so wait for it."""
+    with _engine().lock():
+        store = Store.open(_machine())
+        action(store)
+        store.save()
 
 
 def run_opt_in(args: argparse.Namespace) -> int:
@@ -223,20 +231,16 @@ def run_opt_in(args: argparse.Namespace) -> int:
     if "private" not in store.connections:
         print("Account items need a second private repository. It does not exist yet.")
         Connector(machine, store).init("private")
-    store.opt_in(item, role)
-    store.save()
+    _change(lambda store: store.opt_in(item, role))
     print(f"{item.place} goes to the private repository, for the role {role}.")
     print("To send it, run: aisync push")
     return 0
 
 
 def run_role(args: argparse.Namespace) -> int:
-    store = Store.open(_machine())
     if args.name:
-        with _engine().lock():
-            store = Store.open(_machine())
-            store.add_role(args.name)
-            store.save()
+        _change(lambda store: store.add_role(args.name))
+    store = Store.open(_machine())
     print("Roles of this machine: " + (", ".join(store.local.roles) or "none"))
     return 0
 

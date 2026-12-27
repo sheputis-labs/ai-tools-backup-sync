@@ -127,6 +127,7 @@ def front_matter_needs(text: str) -> tuple[set[str], set[str]]:
 
 def command_programs(command: str) -> set[str]:
     """Programs in one command line, with the shell if one is named."""
+    command = re.sub(r"(?<![\w])[A-Za-z]:(?=[\\/])", "", command)  # the drive of a Windows path
     found = script_programs(command)
     try:
         words = shlex.split(command, posix=True)

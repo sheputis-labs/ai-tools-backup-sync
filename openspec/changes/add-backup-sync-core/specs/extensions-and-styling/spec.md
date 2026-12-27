@@ -56,14 +56,14 @@ The system SHALL find plugins and mods that exist only on this machine and SHALL
 - **THEN** the system offers to include the folder, and does not write the old path on the target
 
 ### Requirement: Styling
-The system SHALL sync Claude Code themes, output styles, and the status line. It SHALL sync Herdr themes, changed layouts, icons, sounds, and font and color settings. It SHALL include each file in the tool folder that a styling item names. For a file outside the tool folder, it SHALL ask the user first.
+The system SHALL sync Claude Code themes, output styles, and the status line. It SHALL sync Herdr themes, changed layouts, icons, sounds, and font and color settings. It SHALL include each file in the tool folder that a styling item of the Herdr app names. Sound files that `config.toml` of the Herdr terminal names do not sync. For a file outside the tool folder, it SHALL ask the user first.
 
 #### Scenario: Theme and layout
 - **WHEN** the user has a custom Herdr theme and a layout that uses it
 - **THEN** the target has both files and shows the layout
 
 #### Scenario: Custom sound
-- **WHEN** a Herdr setting names a sound file outside the Herdr folder
+- **WHEN** a setting of the Herdr app names a sound file outside the Herdr folder
 - **THEN** the system asks the user, and then includes the file and changes the path for the target
 
 #### Scenario: Another file at the same place

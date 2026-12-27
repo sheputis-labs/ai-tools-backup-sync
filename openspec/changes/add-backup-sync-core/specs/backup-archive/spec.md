@@ -30,7 +30,7 @@ The system SHALL restore all items or selected items from an archive. A restore 
 - **THEN** the analysis runs for Linux before each write
 
 ### Requirement: Archive safety
-Before a write, the system SHALL check each checksum and each path. It MUST NOT write outside the managed folders, except to a file in the home folder that a setting names. Such a file needs approval, and it MUST NOT be in a place that holds credentials or starts programs.
+Before a write, the system SHALL check each checksum and each path. It MUST NOT write outside the managed folders, except to a file in the home folder. Such a file needs approval, and it MUST NOT be in a place that holds credentials or starts programs.
 
 #### Scenario: Changed archive
 - **WHEN** a file in the archive does not match its checksum
@@ -41,7 +41,7 @@ Before a write, the system SHALL check each checksum and each path. It MUST NOT 
 - **THEN** the restore stops and names the entry
 
 ### Requirement: Full backup
-A full archive SHALL hold the items of class `sync`, `machine`, and `account`. The system SHALL encrypt a full archive with a password.
+A full archive SHALL hold the items of class `sync`, `machine`, and `account`. Single hooks that stay local and MCP servers of one project have no fixed place, so the system SHALL leave them out and name them. The system SHALL encrypt a full archive with a password.
 
 #### Scenario: Backup before a new laptop
 - **WHEN** the user runs `aisync export --full`

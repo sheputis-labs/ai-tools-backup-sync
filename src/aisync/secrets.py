@@ -10,11 +10,12 @@ import subprocess
 import tempfile
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Any
 
 from .content import Piece
+from .documents import DocumentError, parse, strings
 from .model import Item
 from .portable import RoundTripError, line_feeds, same
 from .variables import PREFIX, Variables, map_strings
@@ -22,8 +23,18 @@ from .variables import PREFIX, Variables, map_strings
 SHORTEST_ANYWHERE = 8  # a shorter value is replaced only at its own place
 _NAME = re.compile(
     r"token|secret|passw(?:or)?d|passphrase|api[_-]?key|credential|authorization|private[_-]?key"
-    r"|access[_-]?key|encryption|signing|(?:^|[_-])(?:auth|pat|pwd|pass|key|salt|pin)(?:$|[_-])",
+    r"|access[_-]?key|(?:^|[_-])(?:auth|pat|pwd)(?:$|[_-])",
     re.I,
+)
+# These names can also mean a key of the keyboard, or a table. So the value counts too.
+_MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I)
+_CHORD = re.compile(
+    r"(?:(?:ctrl|control|alt|opt|option|cmd|command|super|meta|shift|hyper|prefix|leader|win|mod"
+    r"|<\w+>)[ +-])+\S{1,12}",
+    re.I,
+)
+_WORD = re.compile(
+    r"[a-z]{1,12}|[A-Z]{1,6}|[A-Z][a-z]{1,11}|\d{1,4}|20\d{6}|[A-Za-z]{1,4}\d{1,3}|\d{1,3}[a-z]"
 )
 _TOP_FOLDERS = (
     "Users|home|usr|opt|etc|tmp|var|bin|sbin|private|Library|Applications|System|Volumes|mnt"
@@ -87,24 +98,41 @@ def _harmless(value: str) -> bool:
     if _URL_USER.search(value) or _URL_QUERY.search(value):
         return False
     return bool(
-        re.fullmatch(r"(?i)true|false|yes|no|on|off|\d{1,6}|[a-z][a-z.-]{0,11}", value)
+        re.fullmatch(r"\d{1,6}", value)
+        or _words(value)
         or re.match(r"(?:https?://|~/|\.{1,2}/|[A-Za-z]:[\\/])", value)
         or re.match(rf"/(?:{_TOP_FOLDERS})(?:/|$)", value)
     )
 
 
+def _words(value: str) -> bool:
+    """`us-east-1` and `gpt-4o` are names. `hunter2abc` and `abcd-1234-efgh` can be secrets."""
+    parts = re.split(r"[-._:/]", value)
+    sizes = {len(p) for p in parts}
+    code = len(parts) > 2 and len(sizes) == 1 and max(sizes) > 3 and re.search(r"\d", value)
+    return len(parts) <= 5 and not code and all(_WORD.fullmatch(p) for p in parts)
+
+
+def _maybe(name: str, value: str) -> bool:
+    long = len(value) >= 10 and " " not in value
+    return bool(_MAYBE.search(name)) and long and not (_harmless(value) or _CHORD.fullmatch(value))
+
+
 def in_value(piece: Piece) -> Iterator[tuple[str, str]]:
     """Secret values in one structured value, each with the reason."""
     name, value = piece.key[-1], piece.text
-    server = "mcpServers" in piece.key
+    # A plugin can leave out the table `mcpServers` in its file.
+    server = "mcpServers" in piece.key or piece.name.endswith(".mcp.json")
     whole = None
     if server and "headers" in piece.key:
         if name.lower() not in _HARMLESS_HEADERS:
             whole = "MCP header"
     elif server and "env" in piece.key:
-        if _NAME.search(name) or not _harmless(value):
+        if _NAME.search(name) or _MAYBE.search(name) or not _harmless(value):
             whole = "MCP environment"
-    elif _NAME.search(name) and " " not in value.strip() and not re.fullmatch(r"\d{1,7}", value):
+    elif (
+        _NAME.search(name) and " " not in value.strip() and not re.fullmatch(r"\d{1,7}", value)
+    ) or _maybe(name, value):
         whole = "key name"
     # Settings with a command, for example apiKeyHelper, hold a program and not a value.
     if whole and not (name.lower().endswith("helper") or name == "command"):
@@ -116,6 +144,25 @@ def in_value(piece: Piece) -> Iterator[tuple[str, str]]:
         for match in pattern.finditer(value):
             if not _REFERENCE.fullmatch(match["value"]):
                 yield match["value"], "argument or URL"
+
+
+def in_file(piece: Piece) -> Iterator[tuple[Piece, str, str]]:
+    """Secret values in a complete JSON or TOML file, for example the `.mcp.json` of a plugin.
+
+    A skill or a theme can use a name like `token` for a plain word, so such a word is fine.
+    """
+    kind = piece.name.rpartition(".")[2]
+    if kind not in ("json", "toml"):
+        return
+    try:
+        data = parse(piece.text, kind).data
+    except DocumentError:
+        return
+    for leaf, value, source in _in_pieces(
+        [replace(piece, text=t, key=k) for k, t in strings(data)]
+    ):
+        if source != "key name" or not _harmless(value):
+            yield leaf, value, source
 
 
 def in_arguments(pieces: list[Piece]) -> Iterator[tuple[Piece, str, str]]:
@@ -300,9 +347,18 @@ def scan_items(
 ) -> Scan:
     result, found = Scan(), []
     for item, pieces in groups:
-        for piece, value, source in _structured(pieces):
+        for piece, value, source in _in_pieces([p for p in pieces if p.structured]):
             if not accepted(item, value):
                 found.append(Secret(secret_name(piece.key), item, piece.key, value, source))
+        for piece in (p for p in pieces if not p.structured and not p.raw):
+            for leaf, value, source in in_file(piece):
+                if accepted(item, value):
+                    continue
+                if len(value) >= SHORTEST_ANYWHERE and value in piece.text:
+                    found.append(Secret(secret_name(leaf.key), item, leaf.key, value, source))
+                else:  # a short value can also be a part of other words in the file
+                    line = piece.text.count("\n", 0, max(piece.text.find(value), 0)) + 1
+                    result.in_text.append((piece, line, source, value))
     _capture(result, groups, variables, known, _named(found, groups, known.values))
     stored = [v for v in known.values.values() if len(v) >= SHORTEST_ANYWHERE]
     for piece in (p for _, pieces in groups for p in pieces if p.raw):
@@ -339,12 +395,11 @@ def _named(found: list[Secret], groups, known: Mapping[str, str]) -> list[Secret
     return unique_names(found, known, in_use)
 
 
-def _structured(pieces: list[Piece]) -> Iterator[tuple[Piece, str, str]]:
-    with_key = [p for p in pieces if p.structured]
-    for piece in with_key:
+def _in_pieces(pieces: list[Piece]) -> Iterator[tuple[Piece, str, str]]:
+    for piece in pieces:
         for value, source in in_value(piece):
             yield piece, value, source
-    yield from in_arguments(with_key)
+    yield from in_arguments(pieces)
 
 
 def _capture(result: Scan, groups, variables, known, secrets: list[Secret]) -> None:
@@ -357,7 +412,10 @@ def _capture(result: Scan, groups, variables, known, secrets: list[Secret]) -> N
             if piece.raw:
                 result.portable.append((piece, piece.text))
                 continue
-            own = places.get((item.file, piece.key), {}) if piece.structured else {}
+            if piece.structured:
+                own = places.get((item.file, piece.key), {})
+            else:
+                own = {s.name: s.value for s in secrets if s.item == item and s.value in piece.text}
             try:
                 text = capture_piece(piece.text, variables, known, own)
             except RoundTripError as error:

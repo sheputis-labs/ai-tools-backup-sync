@@ -13,10 +13,12 @@ from test_sync import Box, box, history, hostile, origin, pair  # noqa: F401
 
 from aisync import cli, content, extensions, policy, sync
 from aisync.analysis import analyze
+from aisync.claude import mcp_class
 from aisync.findings import Severity
 from aisync.github import GitHub
 from aisync.model import SyncClass
 from aisync.resolve import resolve
+from aisync.shell import command_programs
 from aisync.snapshots import Snapshot, list_snapshots
 from aisync.state import MISSING, State
 from aisync.store import WAITS, Rules, Store, StoreError
@@ -24,6 +26,7 @@ from aisync.variables import VariableError, Variables, without_tokens
 from aisync.visibility import address
 
 MARKER = "initech"
+PLAIN = "hunter2abcdef"
 
 
 def rules(**tables) -> str:
@@ -477,7 +480,8 @@ def test_the_token_wins_over_a_header_of_the_user(tmp_path):
 
 @pytest.mark.parametrize("path", [
     "~/.claude/.credentials.json", ".Credentials.json", "~/.claude.json", "~/.ssh/authorized_keys",
-    "CREDEN~1.JSO", "~/.zshrc", "~/.config/gh/hosts.yml", "~/Library/LaunchAgents/x.plist",
+    "CREDEN~1.JSO", "~/.zshrc",
+    "~/.vimrc", "~/.m2/settings.xml", "~/.config/gh/hosts.yml", "~/Library/LaunchAgents/x.plist",
     "~/.SSH/config", "~/AppData/Roaming/x.cmd",
 ])  # fmt: skip
 def test_places_that_a_repository_cannot_write(path):
@@ -564,11 +568,143 @@ def test_a_rule_file_can_import_too(box):  # noqa: F811
     assert items_of(one)["more/b.md"].group == "instructions"
 
 
-def test_an_unknown_setting_of_the_app_is_a_warning(box):  # noqa: F811
+def test_an_unknown_setting_of_the_app_waits(box, origin):  # noqa: F811
     one = box("one")
-    one.write(".config/herdr-app/settings.json", {"zoom": 1, "account_token": "x"})
-    assert "aisync does not know: account_token" in messages(one)
-    assert "aisync does not know: zoom" not in messages(one)
+    one.write(".config/herdr-app/settings.json", {"zoom": 1, "cloud_token": PLAIN})
+    one.write(".config/herdr-app/programs.json", {"programs": [], "cloud": "invented"})
+    one.push(yes=True)
+    stored = history(origin)
+    assert b"zoom" in stored and b"cloud" not in stored
+    undecided = one.engine().view(keep="local").report.undecided
+    assert {i.key for i in undecided} == {("cloud_token",), ("cloud",)}
+
+
+# The second review.
+
+
+def test_a_key_of_the_keyboard_is_no_secret(box):  # noqa: F811
+    one, two = box("one"), box("two")
+    chord = "prefix+shift+alt+f12"
+    keys = f'[[keys.command]]\nkey = "{chord}"\ncommand = "echo x"\n'
+    one.write(".config/herdr/config.toml", keys)
+    two.write(".config/herdr/config.toml", "")
+    one.settings(env={"CLAUDE_CODE_KEY_MODE": "emacs"}, modelSettings={"x": {"key": "ctrl+b"}})
+    one.push()
+    two.answers["hidden"] = ""
+    assert not two.pull().left
+    assert f'key = "{chord}"' in two.read(".config/herdr/config.toml")
+
+
+def test_a_plain_word_in_a_server_is_no_secret(box):  # noqa: F811
+    one, two = box("one"), box("two")
+    env = {
+        "AWS_REGION": "us-east-1",
+        "MODEL": "gpt-4o",
+        "API": "v2",
+        "SMALL": "text-embedding-3-small",
+        "CODE": "abcd-1234-efgh-5678",
+        "PLAIN": "hunter2abc",
+        "DB_PASS": "production",
+    }
+    one.write(".claude.json", {"mcpServers": {"db": {"command": "node", "env": env}}})
+    one.write(".claude/CLAUDE.md", "We use us-east-1 now\n")
+    names = {s.name for s in one.engine().view(keep="local").report.secrets}
+    assert names == {"DB_CODE", "DB_PLAIN", "DB_DB_PASS"}
+    one.push()
+    two.pull()
+    assert two.read(".claude/CLAUDE.md") == "We use us-east-1 now\n"
+
+
+@pytest.mark.parametrize(
+    ("server", "expected"),
+    [
+        ({"url": "${ACME_MCP_URL}/sse"}, "account"),
+        ({"url": "mcp.acme.internal/x"}, "account"),
+        ({"command": "db", "args": ["--host", "db.acme.internal"]}, "account"),
+        ({"command": "ssh", "args": ["me@build.example.com", "mcp"]}, "ask"),
+        ({"command": "sh", "args": ["-c", "ssh me@build.example.com mcp"]}, "ask"),
+        ({"command": "node", "args": ["settings.local.json"]}, "sync"),
+        ({"command": "npx", "args": ["-y", "ssh-config-reader"]}, "sync"),
+    ],
+)
+def test_a_server_that_another_machine_runs_waits(server, expected):
+    assert mcp_class(server)[0].value == expected
+
+
+def test_each_removal_of_a_limit_asks(box):  # noqa: F811
+    """The older content had an approval, but the change takes a limit away."""
+    one, two = box("one"), box("two")
+    guard = {"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}
+    other = {"matcher": "Edit", "hooks": [{"type": "command", "command": "note"}]}
+    first = {"permissions": {"allow": ["Bash(ls)"]}, "hooks": {"PreToolUse": [other]}}
+    limits = {"allow": ["Bash(ls)", "Bash(cat)"], "deny": ["Read(.env)"]}
+    strict = {"permissions": limits, "hooks": {"PreToolUse": [other, guard]}}
+    for settings in (first, strict):
+        one.settings(**settings)
+        one.push(yes=True)
+        two.pull()
+    one.settings(**first)
+    one.push(yes=True)
+    two.interactive = False
+    left = two.pull(yes=True).left
+    assert {k[1][0] for k in left} == {"permissions", "hooks"}
+    got = two.json(".claude/settings.json")
+    assert got["permissions"]["deny"] == ["Read(.env)"] and guard in got["hooks"]["PreToolUse"]
+    # Less rights are no removal of a limit.
+    two.interactive = True
+    two.pull()
+    two.interactive = False
+    one.settings(permissions={"allow": []})
+    one.push(yes=True)
+    left = two.pull(yes=True).left
+    assert "removes a limit" not in str(left)
+
+
+def test_a_secret_in_the_files_of_a_plugin_gets_a_placeholder(box, origin):  # noqa: F811
+    one, two = box("one"), box("two")
+    env = {"DB_PASSWORD": PLAIN, "MODE": "fast"}
+    headers = {"Authorization": "Bearer abc123def456"}
+    servers = {
+        "db": {"command": "node", "env": env},
+        "web": {"url": "https://mcp.example.com/x", "headers": headers},
+    }
+    mod = ".claude/dev-mods/s/my-mod"
+    one.write(f"{mod}/.claude-plugin/plugin.json", {"name": "my-mod"})
+    one.write(f"{mod}/.mcp.json", {"mcpServers": servers})
+    one.write(".claude/skills/mine/tokens.json", {"token": "color.primary", "key": "abc"})
+    view = one.engine().view(keep="local")
+    assert {s.value for s in view.report.secrets} == {PLAIN, "abc123def456"}
+    assert "holds the MCP server web" in messages(one)
+    one.push(yes=True)
+    stored = history(origin)
+    assert b"hunter2" not in stored and b"abc123" not in stored and b"color.primary" in stored
+    two.answers["hidden"] = "value-here"
+    two.pull()
+    (file,) = two.home.glob(".claude/aisync-plugins/my-mod/.mcp.json")
+    assert file.read_text().count("value-here") == 2
+
+
+def test_a_short_secret_in_a_file_stops_the_item(box, origin):  # noqa: F811
+    one = box("one")
+    one.write(".claude/skills/mine/conf.json", {"db_password": "x7!k2"})
+    one.push(yes=True)
+    assert b"x7!k2" not in history(origin) and "conf.json" in one.text + messages(one)
+
+
+def test_a_full_archive_names_a_hook_that_stays(box):  # noqa: F811
+    one = box("one")
+    one.settings(model="opus", hooks={"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]})
+    (hook,) = [place for place in items_of(one) if "hooks" in place]
+    choose(one, f"claude/{hook}", SyncClass.MACHINE)
+    one.answers |= {"hidden": "invented long password 1", "Generate a passphrase": "n"}
+    one.said.clear()
+    one.engine().export(full=True)
+    assert "not in the archive: claude/settings.json > hooks" in one.text
+
+
+def test_the_drive_of_a_windows_path_is_no_program():
+    assert command_programs("C:/Users/x/.claude/statusline.sh") == set()
+    assert command_programs('node "C:\\x\\y.js"') == {"node"}
 
 
 def test_wsl_misses_programs_too(box):  # noqa: F811
