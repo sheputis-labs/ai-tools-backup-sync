@@ -106,11 +106,12 @@ class Setup:
         return self._end(self.engine, result, dry_run)
 
     def _connect(self, source: Source) -> None:
-        connector = self.connector()
-        if source.name:
-            connector.init(wanted=source.name)
-        else:
-            connector.read_only(source.url)
+        with self.engine.lock():
+            connector = self.connector()
+            if source.name:
+                connector.init(wanted=source.name)
+            else:
+                connector.read_only(source.url)
 
     def _archive(self, source: Source) -> Archive:
         if source.file:

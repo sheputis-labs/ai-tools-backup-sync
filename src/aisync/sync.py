@@ -173,8 +173,19 @@ class Engine:
                     if time.monotonic() > end:
                         raise SyncError("another run of aisync is active") from None
                     time.sleep(0.1)
+            self._refresh()
             self._recover()
             yield
+
+    def _refresh(self) -> None:
+        """Another run can end while this one waits. Its decisions count, for example that a file
+        stays on this machine."""
+        before = self.store.connections.get(self.kind)
+        self.store.refresh(self.machine)
+        if self.store.connections.get(self.kind) != before:
+            raise SyncError("another run of aisync changed the connection. Run the command again")
+        self.before.load()
+        self.secrets.load()
 
     def _connected(self) -> None:
         if self.store.guest:

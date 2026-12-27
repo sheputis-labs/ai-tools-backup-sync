@@ -260,14 +260,14 @@ def run_remove(args: argparse.Namespace) -> int:
 def run_init(args: argparse.Namespace) -> int:
     _terminal("init")
     machine = _machine()
-    store = Store.open(machine)
-    connector = Connector(machine, store)
-    if args.read_only:
-        connector.read_only(args.read_only)
-        print("Connected. This machine can only pull.")
-        return 0
-    kind = "private" if args.private else "portable"
-    connection = connector.init(kind)
+    with _engine().lock():
+        store = Store.open(machine)
+        connector = Connector(machine, store)
+        if args.read_only:
+            connector.read_only(args.read_only)
+            print("Connected. This machine can only pull.")
+            return 0
+        connection = connector.init("private" if args.private else "portable")
     print(f"Connected to {connection.name}.")
     if args.private:
         _ask_roles(store)
@@ -307,7 +307,8 @@ def run_opt_in(args: argparse.Namespace) -> int:
     trial.opt_in(item, role)  # an item that is not valid must not create a repository
     if "private" not in store.connections:
         print("Account items need a second private repository. It does not exist yet.")
-        Connector(machine, store).init("private")
+        with _engine().lock():
+            Connector(machine, Store.open(machine)).init("private")
     _change(lambda store: store.opt_in(item, role))
     print(f"{item.place} goes to the private repository, for the role {role}.")
     print("To send it, run: aisync push")
@@ -465,7 +466,8 @@ def run_secrets(args: argparse.Namespace) -> int:
     secretcli.require_terminal()
     if args.action == "forget":
         with _engine().lock():
-            search = partial(secretcli.holders, machine, store)
+            search = partial(secretcli.holders, machine, Store.open(machine))
+            secrets.load()
             return secretcli.forget(secrets, args.name, places=search)
     if args.action == "fill":
         return 1 if secretcli.fill(store, secrets) else 0
@@ -486,11 +488,16 @@ def run_classify(args: argparse.Namespace) -> int:
         item = _find(machine, store, args.item)
         wanted = SyncClass(args.cls)
         # Values of this machine go to the private repository, so this class counts too.
-        if wanted in (SyncClass.SYNC, SyncClass.MACHINE) and wanted is not item.cls:
+        # The class also removes a limit, for example to the private repository or to a role.
+        limits = item.private or item.role or item.systems
+        if wanted in (SyncClass.SYNC, SyncClass.MACHINE) and (wanted is not item.cls or limits):
             terminal.require("with this class, the item can leave this machine")
+        moves = item.private and wanted is SyncClass.SYNC
         store.choose(item, wanted)
         store.save()
     print(f"{item.place}: {args.cls}")
+    if moves:
+        print("The next push sends it to the portable repository, and not to the private one.")
     return 0
 
 

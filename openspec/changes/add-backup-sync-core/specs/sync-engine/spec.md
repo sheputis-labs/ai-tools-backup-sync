@@ -3,6 +3,10 @@
 ### Requirement: Status
 The system SHALL show local changes, remote changes, conflicts, undecided items, and open findings for each tool. Status MUST NOT change a live file.
 
+#### Scenario: Two commands at the same time
+- **WHEN** a push waits for a pull in another window, and the pull decides that a file stays on this machine
+- **THEN** the push reads the decisions again after the wait, and does not send the file
+
 #### Scenario: Both sides changed
 - **WHEN** one item changed locally and another item changed in the repository
 - **THEN** status lists the first as ready to push and the second as ready to pull

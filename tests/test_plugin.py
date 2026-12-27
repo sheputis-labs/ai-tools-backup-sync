@@ -10,13 +10,17 @@ from functools import partial
 from pathlib import Path
 
 import pytest
+from test_second_review import tree
 from test_sync import box, history, origin, pair  # noqa: F401
 
 from aisync import cli, notice, secretcli, sync, terminal
 from aisync.extensions import MARKET
+from aisync.inventory import collect
 from aisync.machine import Machine
+from aisync.model import SyncClass
 from aisync.repository import FETCHED, RepositoryError
-from aisync.sync import Engine
+from aisync.store import Connection
+from aisync.sync import Engine, SyncError
 
 ROOT = Path(__file__).parent.parent
 SECRET = "FAKE-value-of-this-machine"
@@ -194,12 +198,79 @@ def test_an_agent_cannot_send_an_account_item(box, monkeypatch, capsys):  # noqa
     assert cli.main(["classify", "claude/.claude.json > mcpServers > corp", "sync"]) == 0
 
 
+def test_an_agent_cannot_remove_the_limits_of_an_item(box, monkeypatch, capsys):  # noqa: F811
+    one = box("one")
+    one.settings(model="opus")
+    one.write(".claude/agent-memory/a/MEMORY.md", "FAKE-note\n")
+    store = one.engine().store
+    items = {i.place: i for i in collect(one.machine)["claude"]}
+    memory, model = "claude/agent-memory/a", "claude/settings.json > model"
+    store.opt_in(items[memory], "home")
+    store.choose(items[model], SyncClass.SYNC, systems=("macos",))
+    store.save()
+    monkeypatch.setattr(cli, "_machine", lambda: one.machine)
+    for place in (memory, model):
+        assert cli.main(["classify", place, "sync"]) == 2
+        assert "can leave this machine" in capsys.readouterr().err
+    assert one.engine().store.opted.choices and one.engine().store.shared.choices
+    monkeypatch.setattr(terminal, "attended", lambda: True)
+    assert cli.main(["classify", memory, "sync"]) == 0
+    assert "to the portable repository" in capsys.readouterr().out
+
+
 def test_a_command_waits_for_a_short_fetch(pair, monkeypatch):  # noqa: F811
     first, second = pair[0].engine(), pair[0].engine()
     holder = first.lock()
     holder.__enter__()
     monkeypatch.setattr(sync.time, "sleep", lambda seconds: holder.__exit__(None, None, None))
     with second.lock():
+        pass
+
+
+def test_a_push_that_waits_for_a_pull_uses_its_decisions(pair, origin, monkeypatch):  # noqa: F811
+    """The pull says that a file stays here, so the push must not send it."""
+    one, two = pair
+    one.write(".claude/CLAUDE.md", "@my-notes.md\n")
+    one.push()
+    two.write(".claude/my-notes.md", "FAKE-private-note\n")
+    pull, push = two.engine(), two.engine()
+    monkeypatch.setattr(sync, "_lock", _once(sync._lock, lambda: pull.pull(yes=True)))
+    push.push(yes=True)
+    assert "my-notes.md stays here" in two.text
+    assert not [n for n in tree(origin) if "my-notes" in n]
+    assert "claude/my-notes.md" in two.engine().store.named
+
+
+def _once(lock, other):
+    """The first call finds the lock taken, and the other run ends before the next try."""
+    calls = []
+
+    def locked(stream):
+        calls.append(1)
+        if len(calls) == 1:
+            other()
+        lock(stream)
+
+    return locked
+
+
+def test_two_runs_keep_all_decisions(box):  # noqa: F811
+    one = box("one")
+    one.settings(model="opus")
+    first, second = one.engine(), one.engine()
+    with first.lock():
+        first.store.markers.append("Globex")
+        first.store.save()
+        first.secrets.put("A_TOKEN", "invented-value", "for a test")
+    with second.lock():
+        assert second.store.markers == ["Globex"] and "A_TOKEN" in second.secrets.purposes
+        second.store.markers.append("Initech")
+        second.store.save()
+    assert one.engine().store.markers == ["Globex", "Initech"]
+    with first.lock():
+        first.store.connections["portable"] = Connection("https://example.com/other")
+        first.store.save()
+    with pytest.raises(SyncError, match="changed the connection"), second.lock():
         pass
 
 
