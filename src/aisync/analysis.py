@@ -363,7 +363,7 @@ def _for_targets(found: list[Finding], targets, profiles) -> list[Finding]:
     """Keep the findings that matter for the targets. WSL has the findings of Linux."""
     wanted = set(targets) | {p.os for p in profiles}
     wanted |= {"linux"} if "wsl" in wanted else set()
-    result: Mapping[tuple, Finding] = {}
+    result: dict[tuple, Finding] = {}
     for finding in found:
         reach = set(finding.item.systems or SYSTEMS)
         hit = tuple(t for t in finding.targets if t in wanted and t in reach)

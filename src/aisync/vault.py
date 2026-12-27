@@ -149,6 +149,7 @@ def merge(first: Vault, second: Vault, choose: Callable[[str, Entry, Entry], Ent
     result = dict(first)
     for name, entry in second.items():
         old = first.get(name)
-        same = old is None or old.value == entry.value
-        result[name] = entry if same else choose(name, old, entry)
+        if old is not None and old.value != entry.value:
+            entry = choose(name, old, entry)
+        result[name] = entry
     return result

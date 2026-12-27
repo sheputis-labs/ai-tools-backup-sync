@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher, get_close_matches
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import islice, pairwise, product
 from typing import Any
 
@@ -493,7 +493,7 @@ class Lines:
     def _forms(self, line: str) -> Iterator[str]:
         """The line, and the line with the names that earlier values got."""
         for names in self._swaps(_names(line)):
-            yield _TOKEN_NAME.sub(lambda m, names=names: f"{PREFIX}secret:{names[m[1]]}}}", line)
+            yield _TOKEN_NAME.sub(partial(_renamed, names), line)
 
     def _swaps(self, names: Iterable[str]) -> Iterator[dict[str, str]]:
         names = list(dict.fromkeys(names))
@@ -650,6 +650,10 @@ def _word(value: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![^\W_]){re.escape(value)}(?![^\W_])")
 
 
+def _renamed(names: Mapping[str, str], token: re.Match[str]) -> str:
+    return f"{PREFIX}secret:{names[token[1]]}}}"
+
+
 def _names(text: str) -> list[str]:
     return _TOKEN_NAME.findall(text)
 
@@ -678,7 +682,8 @@ def plain_now(old: str, new: str) -> set[str]:
     # A line that only moved is in both texts.
     gone = list((Counter(theirs) - Counter(ours)).elements())
     fresh = [line for line in (Counter(ours) - Counter(theirs)).elements() if line.strip()]
-    result, alone = set(), Counter()
+    result: set[str] = set()
+    alone: Counter[str] = Counter()
     emptied: dict[str, str] = {}  # lines that only lost the secret, with the new line
     others = [line for line in gone if not needed(line)]
     held = [line for line in gone if needed(line)]
@@ -1092,9 +1097,9 @@ def _named(
     secrets, result.earlier = unique_names(found, known, in_use, before, foreign)
     listed = {secret.name for secret in secrets}
     kept = [
-        Secret(new, places[old].item, places[old].key, known[old], EARLIER)
+        Secret(new, piece.item, piece.key, known[old], EARLIER)
         for old, new in result.earlier.items()
-        if new not in listed and places.get(old)
+        if new not in listed and (piece := places.get(old))
     ]
     # The old value goes first, so a stop between the two does not lose it.
     first = set(result.earlier.values())

@@ -187,7 +187,9 @@ def marker_names(
     kinds: Mapping[str, str],
 ) -> Iterator[Finding]:
     """A name of a file, a server, or a link target goes to the repository too."""
-    for where, name in names if pattern else ():
+    if pattern is None:
+        return
+    for where, name in names:
         match = pattern.search(re.sub(r"[_\W]+", " ", name)) or pattern.search(name)
         if match:
             text = f"has a marker in a name: {kinds[match[0].lower()]}"
@@ -221,7 +223,7 @@ def scripts(piece: Piece) -> Iterator[Finding]:
             piece.item,
             "has CRLF line endings, stored with LF",
             "crlf",
-            **where,
+            piece.file,
         )
     if not name.endswith((".ps1", ".bat", ".cmd")) and not piece.shell:
         yield from _system_programs(piece.item, file_programs(name, piece.text), where)
@@ -234,7 +236,7 @@ def scripts(piece: Piece) -> Iterator[Finding]:
                 piece.item,
                 "is a Windows script",
                 name,
-                **where,
+                piece.file,
                 targets=NOT_WINDOWS,
                 proposal="limit",
             )

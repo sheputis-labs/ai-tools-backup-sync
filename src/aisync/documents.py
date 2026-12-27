@@ -81,7 +81,7 @@ def get_path(data: Any, key: tuple[str, ...]) -> Any:
 def set_path(data: MutableMapping[str, Any], key: tuple[str, ...], value: Any) -> None:
     """Set one key and create missing parents. All other keys keep their place."""
     for part in key[:-1]:
-        child = data.get(part)
+        child: Any = data.get(part)
         if not isinstance(child, Mapping):
             child = {}
             data[part] = child

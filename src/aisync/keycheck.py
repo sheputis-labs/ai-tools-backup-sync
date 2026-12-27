@@ -17,7 +17,7 @@ FILES = {"claude": "keybindings.json", "herdr": "config.toml", "herdr-app": "key
 
 def tool_bindings(machine: Machine, items: Iterable[Item]) -> dict[str, tuple[Item, list[Binding]]]:
     """Bindings that a push sends, with one item for each tool."""
-    result = {}
+    result: dict[str, tuple[Item, list[Binding]]] = {}
     for item in items:
         if item.cls is not SyncClass.SYNC or item.path != FILES[item.tool] or item.error:
             continue

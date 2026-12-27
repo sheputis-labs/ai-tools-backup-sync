@@ -153,7 +153,8 @@ def capture(
 def keep_names(state: State, base: State, known: Mapping[str, str], other: State) -> None:
     """A place that did not change keeps its secrets from the last sync. An item can come from
     the `other` repository, so the last sync of that one counts too."""
-    lines, texts = Lines(known), {}
+    lines = Lines(known)
+    texts: dict[str, str] = {}
     for side in (base, other):  # the lines of both count, also for a file that both have
         for file, blob in side.files.items():
             if needed(text := blob.text or ""):

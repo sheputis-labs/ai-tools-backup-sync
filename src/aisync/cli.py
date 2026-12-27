@@ -158,15 +158,16 @@ def _machine() -> Machine:
 
 def _ask_hosts(machine: Machine) -> None:
     """Ask the public hosts if the marketplaces are public. A failure changes nothing."""
-    machine.public.refresh(address(source) for source in marketplaces(machine).values())
+    if isinstance(machine.public, PublicList):
+        machine.public.refresh(address(source) for source in marketplaces(machine).values())
 
 
 def _engine(private: bool = False, run: str = "") -> Engine:
     machine = _machine()
     store = Store.open(machine)
-    options = {"run": run} if run else {}
     secrets, attended = _secret_store(store), terminal.attended()
-    return Engine(machine, store, secrets, attended, private=private, **options)
+    engine = partial(Engine, machine, store, secrets, attended, private=private)
+    return engine(run=run) if run else engine()
 
 
 def _engines() -> Iterator[Engine]:
@@ -285,8 +286,13 @@ def _ask_roles(store: Store) -> None:
     print(f"The private repository has items for these roles: {', '.join(known)}")
     text = input("Roles of this machine, with commas (empty for none): ")
     roles = [role.strip() for role in text.split(",") if role.strip()]
+
+    def add(store: Store) -> None:
+        for role in roles:
+            store.add_role(role)
+
     if roles:
-        _change(lambda store: [store.add_role(role) for role in roles])
+        _change(add)
 
 
 def _change(action: Callable[[Store], object]) -> None:

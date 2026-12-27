@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -560,9 +561,10 @@ class Engine:
         before, after = dict(old.under(unit)), dict(new.under(unit))
         for file in dict.fromkeys((*before, *after)):
             blobs = [s.get(file, MISSING) for s in (before, after)]
-            sides = [_text(b, whole=whole).splitlines() for b in blobs]
+            old_text, new_text = (_text(b, whole=whole).splitlines() for b in blobs)
             can_run = [isinstance(b, Blob) and b.executable for b in blobs]
-            lines = list(difflib.unified_diff(*sides, "before", "after", lineterm="", n=2))[2:]
+            changes = difflib.unified_diff(old_text, new_text, "before", "after", lineterm="", n=2)
+            lines = list(changes)[2:]
             if len(before) + len(after) > 2:
                 self.say(f"    {file}")
             if can_run[0] != can_run[1] and blobs[1] is not MISSING:
@@ -1107,8 +1109,8 @@ class Engine:
         self.say(f"\n{label(unit)} {text}:")
         old = view.local.state if not view.report.scan_error else State()
         # A variable can hold a part of a command, so the question shows the real text.
-        shown = [as_shown(s, unit, view.values) for s in (old, target)]
-        self._lines(*shown, unit, whole=True)
+        before, after = (as_shown(s, unit, view.values) for s in (old, target))
+        self._lines(before, after, unit, whole=True)
         if not self._agrees("  Write it on this machine?"):
             return "not approved"
         if target.get(unit) is MISSING and unit[1]:
@@ -2001,7 +2003,7 @@ def _printable(line: str) -> str:
 
 
 def _lock(stream) -> None:
-    if os.name == "nt":
+    if sys.platform == "win32":
         import msvcrt
 
         stream.seek(0)

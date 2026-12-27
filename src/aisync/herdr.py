@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from .adapter import find, load_adapter, walk_file, walk_folder
 from .documents import DocumentError, load
@@ -38,8 +39,8 @@ def terminal_inventory(machine: Machine) -> list[Item] | None:
 
 
 def _walk_config(file: Path) -> Iterator[Item]:
-    rule = find(TERMINAL.paths, ("config.toml",))
-    yield from walk_file(TERMINAL, file, Item("herdr", "config.toml", SyncClass.ASK), rule)
+    if rule := find(TERMINAL.paths, ("config.toml",)):
+        yield from walk_file(TERMINAL, file, Item("herdr", "config.toml", SyncClass.ASK), rule)
 
 
 def app_inventory(machine: Machine) -> list[Item] | None:
@@ -94,7 +95,7 @@ def _with_linked_files(
     return [*(i for i in items if i.key), *result.values()]
 
 
-def _json(file: Path) -> object:
+def _json(file: Path) -> Mapping[str, Any]:
     try:
         return load(file, "json").data
     except (DocumentError, OSError):

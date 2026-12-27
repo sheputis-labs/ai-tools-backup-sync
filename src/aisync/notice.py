@@ -50,7 +50,7 @@ def fetch_later(folder: Path) -> subprocess.Popen:
     from the current folder, and the process works in the state folder.
     """
     options: dict = {"start_new_session": True}
-    if os.name == "nt":
+    if sys.platform == "win32":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         options = {"creationflags": flags}
     code = "import sys; from aisync.cli import main; sys.exit(main())"

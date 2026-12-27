@@ -70,12 +70,12 @@ class Setup:
     ) -> Result:
         store, say = self.engine.store, self.engine.say
         self.engine.guided = True
-        options = {"yes": yes, "dry_run": dry_run, "only": only}
         connected = store.connections.get("portable")
         if connected:
             same = source.name == connected.name if source.name else source.url == connected.url
             if not guest and source.file is None and same:
-                return self._end(self.engine, self.engine.pull(**options), dry_run)
+                result = self.engine.pull(yes=yes, dry_run=dry_run, only=only)
+                return self._end(self.engine, result, dry_run)
             raise InitStopped(
                 "this machine is connected to a repository already. Use aisync pull or aisync "
                 "restore. To start again, run: aisync remove --keep-files"
@@ -101,7 +101,7 @@ class Setup:
         archive = self._archive(source)
         if not dry_run:
             store.save()  # guest mode is on before the first file arrives
-        result = self.engine.install(archive, setup=True, **options)
+        result = self.engine.install(archive, setup=True, yes=yes, dry_run=dry_run, only=only)
         return self._end(self.engine, result, dry_run)
 
     def _connect(self, source: Source) -> None:
