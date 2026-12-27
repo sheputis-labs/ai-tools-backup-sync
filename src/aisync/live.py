@@ -335,7 +335,9 @@ class Writer:
     def plan(self, file: str, addresses: Iterable[Address]) -> Write:
         path = self.path(file)
         self._check_parents(file, path)
-        expected = self.local.seen.get(path, fingerprint_of(path))
+        now = fingerprint_of(path)
+        # Windows takes `Style.md` and `style.md` for one path, so the old name can be in `seen`.
+        expected = now if self.renamed(file) else self.local.seen.get(path, now)
         if not is_data(file):
             return self._file(file, path, expected)
         values = {a: self._live_value(a) for a in addresses}
