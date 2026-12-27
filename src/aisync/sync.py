@@ -543,9 +543,7 @@ class Engine:
                 count = counted(len(waiting), "item")
                 self.say(f"Another machine syncs {count} that this machine keeps local.")
             for file in sorted(self.store.named):
-                self.say(
-                    f"  {file} stays here. It was here before a pull that brought a setting, and the setting can name it."
-                )
+                self.say(f"  {file} stays here. It was here before a setting that can name it.")
             if waiting or self.store.named:
                 self.say("To decide, run: aisync resolve")
             if first and not self.private:
