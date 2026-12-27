@@ -12,6 +12,7 @@ from .markers import collect_markers, marker_pattern
 from .model import Item, SyncClass
 from .secrets import Scanner, check_secret_name
 from .secretstore import SecretStore
+from .state import State
 from .store import Store, StoreError
 from .variables import VariableError
 
@@ -37,14 +38,21 @@ def resolve(
     say: Callable[[str], None] = print,
     secrets: SecretStore | None = None,
     scan: Scanner | None = None,
+    base: State | None = None,
 ) -> Report:
+    """`base` is the last synced state."""
     secrets = secrets or SecretStore(store.folder)
 
     def current() -> Report:
         known = secrets.all()
-        report = analyze(machine, store, known=known, scan=scan)
+        report = analyze(machine, store, known=known, scan=scan, base=base)
+        earlier = {new: old for old, new in report.earlier.items()}
         for secret in report.secrets:
-            if known.get(secret.name, secret.value) != secret.value:
+            if secret.name in earlier:
+                secrets.put(secret.name, secret.value, secret.purpose)
+                say(f"Another place still has the earlier value of {earlier[secret.name]}. ")
+                say(f"This machine stored that value as {secret.name}.")
+            elif known.get(secret.name, secret.value) != secret.value:
                 secrets.put(secret.name, secret.value, secret.purpose)
                 say(f"{secret.name} has a new value. This machine stored it.")
         return report
@@ -128,6 +136,8 @@ def _secret(store: Store, secrets: SecretStore, finding: Finding, ask, say) -> N
         "a": "it is not a secret",
         "c": "keep the item local, it belongs to an account or a client",
     }
+    if finding.proposal == "quotes":
+        del options["k"]
     answer = _choose(options, ask, say)
     if answer == "a":
         store.accept(finding.decision, shared=False)

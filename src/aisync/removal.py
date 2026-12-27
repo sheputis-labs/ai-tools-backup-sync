@@ -19,7 +19,7 @@ from .live import fingerprint_of, replace_file, still_there
 from .policy import folded
 from .secretcli import NEW_VAULT, WANTED
 from .snapshots import SnapshotError, top_values
-from .state import MISSING, copy, equal
+from .state import MISSING, copy, equal, lookup
 from .sync import LONGEST_DIFF, Engine, Stopped, SyncError, _printable
 
 STATE = (
@@ -231,6 +231,9 @@ class Removal:
         if sides:
             names = list(_differences(sides[1], sides[0]))
             self.say("  Changed: " + ", ".join(names[:20]) + (" ..." if len(names) > 20 else ""))
+            if yours := _replaced(entry, *sides):
+                self.say("  Another machine changed these values of yours, so they go away too:")
+                self.say(f"    {', '.join(yours)}")
             self.say("    m  remove what aisync wrote, and keep your later changes")
         absent = entry["kind"] == "absent" and not renamed
         back = "delete the file" if absent else "bring back the earlier file"
@@ -475,6 +478,13 @@ def _restore_groups(result: list, ours: list, first: list) -> None:
                 place[name] = [*place[name], *part]
             else:
                 place[name].update(part)
+
+
+def _replaced(entry: Mapping, now: Mapping, ours: Mapping) -> list[str]:
+    """Names of the values of the user that a pull replaced, and that are still like that."""
+    names = map(tuple, entry.get("yours", []))
+    same = (n for n in names if equal(lookup(now, n), lookup(ours, n)))
+    return [" > ".join(n) for n in same if lookup(now, n) is not MISSING]
 
 
 def _differences(old: Any, new: Any, path: tuple = ()) -> Iterator[str]:

@@ -95,6 +95,10 @@ A push checks against macOS, Linux, and Windows each time, and against each know
 
 Detection uses three sources: `gitleaks`, key names such as `token` and `authorization`, and MCP `env` and `headers` values. A detected secret becomes `${aisync:secret:NAME}`. The live value goes to the operating system keychain through `keyring`, or to a file with mode 0600 when no keychain exists. On native Windows, the fallback uses a file with an access list for the user only.
 
+The last synced state is a fourth source. It tells which places held a placeholder, so a short or plain value stays secret there. The tool compares each line of a text with the lines of the last sync, in the form that this machine has. An equal line gets its old form back. In a changed line, the tool replaces each known value of 4 characters or more, but only as a complete word. A shorter value stays plain in such a line, because it is part of too many other words. The plan of the push then names that place.
+
+A new value keeps the name of its place, so this place does not change on the other machines. If the old value is still in use, the old value gets the next free name. Each other machine then asks once for the value with the new name.
+
 A restore or pull finds each placeholder without a local value. It then uses this order:
 
 1. The keychain of this machine.

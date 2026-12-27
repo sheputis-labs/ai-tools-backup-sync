@@ -27,11 +27,12 @@ from .policy import folded, refusal
 from .portable import RoundTripError, same
 from .private import restrict
 from .secrets import (
+    Lines,
     MissingSecrets,
     Placeholders,
     capture_item,
     capture_piece,
-    same_lines,
+    needed,
     same_names,
 )
 from .shipped import Shipped, apply_difference
@@ -150,16 +151,27 @@ def capture(
     return local
 
 
-def keep_names(state: State, base: State, known: Mapping[str, str]) -> None:
+def keep_names(
+    state: State, base: State, known: Mapping[str, str], earlier: Mapping[str, str]
+) -> None:
     """A place that did not change keeps its secrets from the last sync."""
     for file, data in state.data.items():
         if file in base.data:
             state.data[file] = same_names(data, base.data[file], known)
-    for file, blob in state.files.items():
-        old = base.files.get(file)
-        texts = (blob.text, old.text) if old and blob != old else (None, None)
-        if None not in texts:
-            state.files[file] = replace(blob, content=same_lines(*texts, known).encode())
+    texts = {file: blob.text or "" for file, blob in base.files.items()}
+    lines = Lines(known, earlier)
+    held = [file for file, text in texts.items() if needed(text)]
+    for file in held:
+        lines.add(texts[file])
+    # A new file can be an old one with another name.
+    gone = "\n".join(texts[file] for file in held if file not in state.files)
+    # A new file can also be the copy of a file with changes, so the new files come last.
+    for file in sorted(state.files, key=lambda f: (f not in texts, f)):
+        blob = state.files[file]
+        if blob.text and blob != base.files.get(file):
+            text = lines.keep(blob.text, texts.get(file, gone))
+            state.files[file] = replace(blob, content=text.encode())
+            lines.add(text)
 
 
 def _for_us(choice: Any, machine: Machine, store: Store) -> bool:

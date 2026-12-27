@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .documents import DocumentError, get_path, load, readable, strings
+from .documents import DocumentError, get_path, load, numbers, readable, strings
 from .extensions import installed_folder, sensitive_options
 from .fonts import SUFFIXES
 from .herdr import GENERATED
@@ -33,6 +33,7 @@ class Piece:
     raw: bool = False  # not UTF-8. A push sends it as it is
     binary: bool = False  # no text at all
     sensitive: bool = False  # the plugin marks this option as sensitive
+    number: bool = False  # a number in the file, so no placeholder can take its place
 
     @property
     def structured(self) -> bool:
@@ -126,8 +127,12 @@ def pieces(machine: Machine, item: Item) -> Iterator[Piece]:
         if item.key[:1] == ("pluginConfigs",) and len(item.key) > 1:
             folder = installed_folder(machine, item.key[1])
             marked = set(sensitive_options(folder)) if folder else marked
-        for key, text in strings(value_of(machine, item), item.key):
+        value = value_of(machine, item)
+        for key, text in strings(value, item.key):
             yield Piece(item, text, key=key, sensitive=not marked.isdisjoint(key[2:]))
+        for key, text in numbers(value, item.key) if item.key[:1] == ("pluginConfigs",) else ():
+            sensitive = not marked.isdisjoint(key[2:])
+            yield Piece(item, text, key=key, sensitive=sensitive, number=True)
         if item.key[:1] == ("hooks",) and len(item.key) == 5:
             group = value_of(machine, replace(item, key=item.key[:3]))
             rest = {k: v for k, v in group.items() if k != "hooks"} if group else {}

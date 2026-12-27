@@ -100,15 +100,15 @@
 
 ## 13. Low findings of the reviews
 
-- [ ] 13.1 Keep a short secret in a text file secret if its line moves, changes, or is copied, and if the file gets a new name
-- [ ] 13.2 Warn in the plan of a push if a place that held a secret gets a plain value
-- [ ] 13.3 Plugin options without the plugin files: find numbers and key names in a marked list, a secret in a table below a secret name, and a secret that is a JSON number
-- [ ] 13.4 Do not count a secret with a plain name as a mark of the plugin if no plugin marked it
-- [ ] 13.5 Keep the name of a secret after a change of its value, also if the old value stands at another place
-- [ ] 13.6 Compare lists in their order when the names of secrets come from the last sync, and make the comparison of very long texts faster
-- [ ] 13.7 Give the last synced state to `aisync check` and `aisync resolve`, so that they show the same findings as a push
-- [ ] 13.8 Take the lock in `aisync secrets fill` and `aisync secrets backup`, and look for guest mode after the lock in `aisync export`
-- [ ] 13.9 Keep a new vault if a pull waits at a question at the same time
-- [ ] 13.10 `aisync remove`: name a value of the user that another machine changed, before it goes away
-- [ ] 13.11 Names that differ only in case: let a push continue after the answer `l`, complete a renamed skill in one pull, and name an item that a pull leaves out
-- [ ] 13.12 Correct two messages: "not sent" after a private item becomes portable, and the reason for a file that the user creates after a stopped pull
+- [x] 13.1 Keep a short secret in a text file secret if its line moves, changes, or is copied, and if the file gets a new name
+- [x] 13.2 Warn in the plan of a push if a place that held a secret gets a plain value
+- [x] 13.3 Plugin options without the plugin files: find numbers and key names in a marked list, a secret in a table below a secret name, and a secret that is a JSON number
+- [x] 13.4 Do not count a secret with a plain name as a mark of the plugin if no plugin marked it
+- [x] 13.5 Keep the name of a secret after a change of its value, also if the old value stands at another place
+- [x] 13.6 Compare lists in their order when the names of secrets come from the last sync, and make the comparison of very long texts faster
+- [x] 13.7 Give the last synced state to `aisync check` and `aisync resolve`, so that they show the same findings as a push
+- [x] 13.8 Take the lock in `aisync secrets fill` and `aisync secrets backup`, and look for guest mode after the lock in `aisync export`
+- [x] 13.9 Keep a new vault if a pull waits at a question at the same time
+- [x] 13.10 `aisync remove`: name a value of the user that another machine changed, before it goes away
+- [x] 13.11 Names that differ only in case: let a push continue after the answer `l`, complete a renamed skill in one pull, and name an item that a pull leaves out
+- [x] 13.12 Correct two messages: "not sent" after a private item becomes portable, and the reason for a file that the user creates after a stopped pull

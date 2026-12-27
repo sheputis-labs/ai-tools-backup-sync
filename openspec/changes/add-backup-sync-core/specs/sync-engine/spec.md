@@ -50,6 +50,14 @@ The system SHALL spread a deletion only if the last synced version holds the ite
 - **WHEN** another machine renames `rules/Style.md` to `rules/style.md`, and a Mac pulls
 - **THEN** the file has the new name and stays
 
+#### Scenario: Name in another case with a local change
+- **WHEN** another machine renames a skill only in case, this Mac changed the skill, and the user keeps the local version
+- **THEN** the local name and content stay after one pull, and the next push leaves only the local name in the repository
+
+#### Scenario: Two names that differ in case
+- **WHEN** the repository holds `rules/Style.md` and `rules/style.md`, and a Mac pulls
+- **THEN** the pull writes one of them, names the other one, and no push deletes it
+
 ### Requirement: Approval for executable content
 A pull or restore SHALL show each new or changed executable item and SHALL ask for approval before it writes the item. Executable items SHALL include hooks, status line commands, MCP server commands, command helpers, plugin sources, Herdr mods and commands, scripts in skills, and changes to permission rules. The question SHALL show the complete change with the values of the path variables. A change that removes a permission rule, a hook, or another limit SHALL need approval each time.
 

@@ -53,10 +53,12 @@ This applies to all three tools.
 - An item without a class, or with a local class, stays as it is on both sides.
 - A deletion spreads to your other machines. If a push deletes more than 5 items, the tool asks again. If the folder of a tool is missing, the tool deletes nothing.
 - A file that aisync cannot read is not a deleted file. Examples are a closed folder, a configuration file with a syntax error, and a plugin with a damaged `plugin.json`. This is also true for the files that such a file names.
-- If a pull brings a setting or an import that names a file of this machine, the file stays here. It syncs after you decide so with `aisync resolve`.
+- If a pull brings a setting or an import that names a file of this machine, the file stays here. This is also true for a file that you create later. It syncs after you decide so with `aisync resolve`.
 - If you delete the old copy of an item in the repository, the item on this machine stays, also if you sync it again later.
 - A pull never deletes a file outside the folder of a tool, and never the source folder of a plugin that you develop.
 - If a file is at the place of a new item, and the tool did not compare it, the pull leaves both as they are. This includes names that differ only in case. If another machine changed only the case of a name, the pull changes it here too.
+- On macOS and Windows, two names that differ only in case are one file. If you changed an item, and another machine changed the case of its name, the pull asks you. After the answer `l`, your version and your name stay, and the next push gives the item your name again.
+- If the repository holds two names that differ only in case, a Mac or a Windows computer takes the first one. The pull names the other one, and a push does not delete it.
 - A repository or an archive cannot write to places that hold credentials or that start programs, for example `~/.ssh`, `~/.zshrc`, or `~/Library/LaunchAgents`. Outside the folders of the tools, a name such as `.credentials.json` or `id_ed25519` is closed in each folder. A script in `~/bin` or `~/.local/bin` can arrive after your approval, because a status line can live there.
 - Images and sounds sync without a secret scan. Any other binary file gives a warning, because the tool cannot search it. Text that is not UTF-8 is searched, but its paths and secrets cannot change for another machine.
 - The markers also count in names of files, servers, and variables. If you accept a marker, only that line or name is accepted.
@@ -174,6 +176,10 @@ This applies to all three tools.
 - The name of a variable decides for names such as `PGPASS`, `DB_LOGIN`, `SIGNING_KEY`, or `VAULT_PIN`. Then also a value of plain words is a secret. A path, a web address without a password, and a switch such as `1` or `true` are not.
 - No detection is complete. Read the plan of the first push.
 - A secret in plain text, for example in `CLAUDE.md`, stops the push until you decide.
+- A secret in a JSON or TOML file can be a number. A placeholder cannot take the place of a number, so the push stops and asks you to write the value in quotes.
+- If you replace a secret, the new value keeps the name. If the old value is still at another place, the old value gets a new name, such as `NAME_2`.
+- A value of 4 to 7 characters is too short for a search in all files. In a text file, the tool knows such a value from the last sync. It stays secret if its line moves, changes, or goes to another file. A changed line in a copy of a file is an exception: there, the value stays secret only if it has letters and digits. A value of fewer than 4 characters stays secret only in a line that did not change.
+- If a place held a secret and gets plain text, the plan of the push names the place and the secret. Without a terminal, the item does not leave the machine.
 - A pull and a restore take missing values from the vault first, and then ask for the others with hidden input. You can skip a value. The items that need it then stay as they are.
 - `aisync secrets forget NAME` removes a stored value from this machine, for example a value that is no secret. It first names the items that hold the value, because the next push can send them as plain text.
 - `aisync secrets fill` asks for the values that are still missing, also after a restore from an archive.

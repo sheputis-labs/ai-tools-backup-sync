@@ -132,7 +132,8 @@ class Remote:
         state, data_files = State(), set()
         for prefix in self.prefixes:
             flags = self._flags(prefix)
-            for name, content in self.tree.items():
+            # In a fixed order, because the first one of two names that differ in case wins.
+            for name, content in sorted(self.tree.items()):
                 file = name.removeprefix(prefix + "/")
                 if file in (name, FLAGS):
                     continue

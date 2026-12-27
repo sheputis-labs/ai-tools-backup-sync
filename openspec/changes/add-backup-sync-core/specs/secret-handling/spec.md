@@ -7,6 +7,18 @@ The system SHALL scan each item for secrets before it writes to the repository o
 - **WHEN** a machine has the same value for two secrets that have different values on another machine, and it pushes another change
 - **THEN** each place in the repository keeps the name of its own secret
 
+#### Scenario: Short value in a text that changed
+- **WHEN** the last synced text holds a placeholder, its value on this machine has 4 to 7 characters, and its line moves, changes, or goes to another file
+- **THEN** the repository gets the placeholder and not the value
+
+#### Scenario: Plain text in the place of a secret
+- **WHEN** a place in the repository holds a placeholder, and a push sends plain text for it
+- **THEN** the plan names the place and the secret, and without a terminal the item stays on the machine
+
+#### Scenario: Secret that is a number
+- **WHEN** a secret is a JSON or TOML number
+- **THEN** the finding has severity `block` and tells the user to write the value in quotes
+
 #### Scenario: Token in an MCP server
 - **WHEN** an MCP server has an `Authorization` header with a token
 - **THEN** the repository gets a placeholder and not the token
@@ -25,6 +37,10 @@ The system SHALL replace each secret with a named placeholder. It SHALL keep the
 #### Scenario: Changed secret
 - **WHEN** the user replaces a token in the live file
 - **THEN** the next push updates the local value and the placeholder stays the same
+
+#### Scenario: Changed secret with its old value at another place
+- **WHEN** the user replaces a token at one place, and the old value is still at another place
+- **THEN** the new value keeps the name, the old value gets a free name, and the machine stores both values
 
 #### Scenario: Stored value that is no secret
 - **WHEN** a stored value is also the name of a file, so that the last check of a push stops
@@ -78,6 +94,13 @@ The system SHALL accept the Master Password only from a hidden terminal prompt. 
 #### Scenario: Warning before creation
 - **WHEN** the user creates a vault
 - **THEN** the system states that nobody can recover a forgotten password, and asks for confirmation
+
+### Requirement: One run at a time for secrets
+Each command that changes the stored values or the vault SHALL take the lock of the sync engine before it reads them. After the lock, it SHALL read the state again.
+
+#### Scenario: New vault during a pull
+- **WHEN** a pull waits for an answer, and the user runs `aisync secrets new-vault`
+- **THEN** the second command stops with a message, and the vault stays as the pull writes it
 
 ### Requirement: Password change
 The system SHALL encrypt the vault again with a new password after the user enters the old one. It SHALL state that old copies in the git history still open with the old password.

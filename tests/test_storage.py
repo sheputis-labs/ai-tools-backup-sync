@@ -761,3 +761,23 @@ def test_a_stop_during_init_deletes_nothing(one, two, hub, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         one.init(**{"Name of the repository": "another-config"})
     assert not record.exists()
+
+
+def test_the_messages_for_an_item_that_becomes_portable(one, hub):
+    name = "claude/rules/client.md"
+    one.write(".claude/rules/client.md", "text\n")
+    choose(one, name, SyncClass.ACCOUNT)
+    one.init("private")
+    one.opt_in(name, "personal")
+    one.side().push(yes=True)
+    one.side(True).push(yes=True)
+    portable, private = (hub.path(f"me/ai-tools-config{end}") for end in ("", "-private"))
+    assert "rules/client.md" in listing(private).decode()
+    choose(one, name, SyncClass.SYNC)
+    for side in (False, True):
+        one.said.clear()
+        one.side(side).push(yes=True)
+        assert "not sent" not in one.text
+    assert "- claude/rules/client.md" in one.text
+    assert "rules/client.md" in listing(portable).decode()
+    assert "rules/client.md" not in listing(private).decode()

@@ -70,6 +70,10 @@ The user SHALL be able to limit a setup to groups: instructions, skills, plugins
 - **WHEN** the user added an entry to a list that also holds entries from `aisync`, and keeps the later changes
 - **THEN** the entry of the user stays, and the entries from `aisync` go
 
+#### Scenario: Value of the user that a pull replaced
+- **WHEN** the user added a setting after the setup, and a later pull replaced its value
+- **THEN** the removal names the setting before it goes away
+
 #### Scenario: Write that failed or that was undone
 - **WHEN** a first write failed, or `aisync undo` took it back, and the user changes the file before the next setup
 - **THEN** the removal brings back the file with the change of the user

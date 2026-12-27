@@ -6,15 +6,15 @@ For each file it holds the first content and the last content that aisync wrote.
 
 import json
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 from .documents import DocumentError, parse
-from .entries import carry
+from .entries import carry, within
 from .private import write_private
 from .snapshots import SnapshotError, fingerprint_of, top_values
-from .state import equal
+from .state import MISSING, equal
 
 FOLDER = "before"
 
@@ -175,16 +175,50 @@ class Before:
             return
         if entry.get("names"):
             ours = self.values(entry, "new")
+            self._note(entry, before, after, ours, self.values(entry, "old"))
             carry(ours, before, after)
             self._keep(name, json.dumps(ours).encode())
         else:
             try:
                 document = parse(self.content(name).decode("utf-8-sig"), path.suffix[1:])
-            except DocumentError:
+                old = self.content(f"{entry['number']}.old") if entry["kind"] == "file" else b""
+                first = parse(old.decode("utf-8-sig"), path.suffix[1:]).data if old else {}
+            except (DocumentError, UnicodeDecodeError):
                 return  # not a table, so `aisync remove` asks about the complete file
+            self._note(entry, before, after, document.data, first)
             carry(document.data, before, after)
             self._keep(name, document.dump().encode())
+
+    @staticmethod
+    def _note(entry: dict[str, Any], *tables: Mapping) -> None:
+        """Keep the names of the values of the user that this write replaced."""
+        known = entry.get("yours", [])
+        entry["yours"] = known + [n for n in map(list, replaced(*tables)) if n not in known]
 
     def values(self, entry: Mapping[str, Any], side: str) -> dict:
         """The top-level keys of a file that also holds account data."""
         return json.loads(self.content(f"{entry['number']}.{side}"))
+
+
+def replaced(
+    before: Mapping, after: Mapping, ours: Any, first: Any, place: tuple[str, ...] = ()
+) -> Iterator[tuple[str, ...]]:
+    """Places where a write replaced a value that the user added after the first write.
+
+    `ours` is the content of aisync, and `first` is the content before aisync. A value in one of
+    them is not lost with a removal.
+    """
+    ours, first = (side if isinstance(side, Mapping) else {} for side in (ours, first))
+    for name, old in before.items():
+        new, known = after.get(name, MISSING), [s.get(name, MISSING) for s in (ours, first)]
+        if new is MISSING or equal(old, new):
+            continue
+        if isinstance(old, Mapping) and isinstance(new, Mapping):
+            yield from replaced(old, new, *known, (*place, str(name)))
+        elif isinstance(old, list) and isinstance(new, list):
+            lists = [new, *(k for k in known if isinstance(k, list))]
+            gone = [e for e in old if not any(within(e, entries) for entries in lists)]
+            if gone and any(not within(e, old) for e in new):
+                yield (*place, str(name))
+        elif not any(equal(old, k) for k in known):
+            yield (*place, str(name))

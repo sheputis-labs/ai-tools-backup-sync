@@ -40,6 +40,7 @@ class Report:
     pattern: re.Pattern[str] | None = None  # the markers, for the last check of a push
     kinds: Mapping[str, str] = field(default_factory=dict, repr=False)
     scan_error: str = ""  # nothing can leave the machine without a complete secret scan
+    earlier: dict[str, str] = field(default_factory=dict)  # new names of replaced secrets
 
     def of(self, severity: Severity) -> list[Finding]:
         return [f for f in self.findings if f.severity is severity]
@@ -126,6 +127,7 @@ def analyze(
 
     result = scan_items(groups, variables, Placeholders(known or {}), accepted, scan, base)
     report.secrets, report.scan_error = result.secrets, result.error
+    report.earlier = result.earlier
     found += _secrets(result, known or {})
     for piece, text in result.portable if portable else ():
         found += checks.paths(piece, text)
@@ -203,6 +205,9 @@ def _secrets(result: Scan, known: Mapping[str, str]) -> Iterator[Finding]:
         )
     for piece, line, rule, value in result.in_text:
         text = f"holds a secret, {masked(value)}. The rule is {rule}"
+        if piece.number:
+            text = f"holds a secret as a number, {masked(value)}. Write it in quotes, so that a "
+            text += "placeholder can take its place"
         yield Finding(
             "secret",
             Severity.BLOCK,
@@ -211,7 +216,7 @@ def _secrets(result: Scan, known: Mapping[str, str]) -> Iterator[Finding]:
             value,
             where=piece.file or " > ".join(piece.key[len(piece.item.key) :]),
             line=0 if piece.structured else line,
-            proposal="placeholder",
+            proposal="quotes" if piece.number else "placeholder",
             private=True,
         )
 

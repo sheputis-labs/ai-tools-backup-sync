@@ -114,7 +114,7 @@ Guest mode brings your skills, plugins, and styling to a machine that is not you
    aisync remove
    ```
 
-The removal brings back the files from before the setup. It deletes the secrets that the tool stored there. If you changed a file later, the tool asks what to do with your changes.
+The removal brings back the files from before the setup. It deletes the secrets that the tool stored there. If you changed a file later, the tool asks what to do with your changes. If a pull replaced a value that you added, the tool names it, because the removal cannot bring it back.
 
 Items of your own account do not go into the archive, for example memories and private MCP servers. The state on the workstation does not hold your account name or the address of your repository.
 

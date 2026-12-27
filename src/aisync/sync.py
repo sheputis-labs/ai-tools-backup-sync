@@ -25,7 +25,7 @@ from .checks import BUNDLED_FONTS, front_matter, older, programs_of, server_id
 from .claude import EVERYWHERE, HERDR_INSTALL, marketplaces
 from .connect import GUEST, check_repository
 from .content import Piece
-from .documents import parse, readable
+from .documents import numbers, parse, readable, strings
 from .findings import Finding, Severity
 from .fonts import named_fonts
 from .github import GitHub
@@ -69,7 +69,7 @@ from .policy import (
 from .private import write_private
 from .remote import Remote
 from .repository import BehindError, Repository, Tree
-from .secrets import SHORTEST_ANYWHERE, Scanner, needed
+from .secrets import SHORTEST_ANYWHERE, Scanner, needed, plain_now, replaced_names
 from .secretstore import SecretStore
 from .sides import FULL, IN_PRIVATE, Side, units
 from .snapshots import Snapshot, list_snapshots, top_values
@@ -202,7 +202,7 @@ class Engine:
             connection = self.store.connections.get(self.kind)
             check_repository(connection, writing=writing, say=self.say)
 
-    def _base(self, *, setup: bool = False) -> State:
+    def last_synced(self, *, setup: bool = False) -> State:
         """Without a repository, the file is the record of the last `aisync setup`."""
         if not self.synced_file.is_file() or not (setup or self.repository.connected):
             return State()
@@ -252,7 +252,7 @@ class Engine:
             self._rules()
         side = side or Side.of(self.private, self.machine, self.store, self._private_tree())
         known = self.secrets.all()
-        base = State() if source is not None and not setup else self._base(setup=setup)
+        base = State() if source is not None and not setup else self.last_synced(setup=setup)
         report = analyze(
             self.machine,
             self.store,
@@ -277,7 +277,7 @@ class Engine:
             known_flags=remote.state,
             side=side,
         )
-        keep_names(local.state, base, known)
+        keep_names(local.state, base, known, report.earlier)
         links_from_copies(self.machine, local, self._json(self.copies_file), base)
         for tool in local.missing:
             if keep == "local":  # a pull brings everything back
@@ -394,6 +394,9 @@ class Engine:
                 name = label((choice.item, choice.key))
                 self.say(f"  only for machines with the role {choice.role}: {name}")
         self._skipped(view)
+        self._say_refused(view)
+
+    def _say_refused(self, view: View) -> None:
         for address, reason in view.remote.refused:
             self.say(f"  refused from the repository: {label(address)}, {reason}")
 
@@ -546,7 +549,7 @@ class Engine:
                 count = counted(len(waiting), "item")
                 self.say(f"Another machine syncs {count} that this machine keeps local.")
             for file in sorted(self.store.named):
-                self.say(f"  {file} stays here. It was here before a setting that can name it.")
+                self.say(f"  {file} stays here, because a setting that arrived can name it.")
             if waiting or self.store.named:
                 self.say("To decide, run: aisync resolve")
             if first and not self.private:
@@ -629,6 +632,7 @@ class Engine:
         for conflict in conflicts:
             self.say(f"  ! {label(conflict.address)}: changed on both sides")
         self._skipped(view)
+        self._say_refused(view)
         self._programs(view, target, wanted)
         self._company(view, target, [*wanted, *(u for u in clashes if u in selected)])
         if dry_run:
@@ -639,6 +643,15 @@ class Engine:
         self._same_answer = ""
         for conflict in conflicts:
             self._resolve(conflict, view, result, target, base, wanted)
+        for unit in units(c.address for c in conflicts if c.address in result.left):
+            if unit in wanted and self._other_names(view, unit):
+                wanted.remove(unit)  # its new name does not arrive, so all its files stay
+                self._leave(result, view, target, base, unit, "not decided")
+        decided = (c.address for c in conflicts if c.address not in result.left)
+        kept = {
+            unit: self._keep_name(view, target, wanted, unit)
+            for unit in units(a for a in decided if target.get(a) is not MISSING)
+        }
         self._leave_twins(result, view, target, base, wanted, resolved=True)
         self._get_secrets(view, target, wanted)
         wanted.sort(key=lambda u: is_data(u[0]))  # a setting can depend on a file
@@ -655,8 +668,9 @@ class Engine:
                 self._leave(result, view, target, base, unit, reason)
         # The old name of an item stays until its new name in another case can arrive.
         held = {folded(file) for file, key in result.left if not key}
-        for unit in [u for u in wanted if not u[1] and not _files(target, u)]:
-            if folded(unit[0]) in held:
+        for unit in [u for u in wanted if not u[1]]:
+            gone = not any(True for _ in view.remote.state.under(unit))
+            if gone and folded(unit[0]) in held:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, "its new name did not arrive")
         market = extensions.MARKET_ADDRESS
@@ -668,6 +682,14 @@ class Engine:
         pending = {"sent": sorted(before), "coming": sorted({file for file, _ in wanted})}
         write_private(self.pending_file, json.dumps(pending).encode())
         self._write(view, writer, base, wanted, result)
+        for unit, others in kept.items():
+            complete = not any(covers(unit, address) for address in result.left)
+            for other in others:
+                if not complete:  # then the name in the repository stays too
+                    base.take(view.base, other)
+                    result.left[other] = "another item has this name in upper or lower case"
+                elif self.repository.connected:
+                    self.say(f"The next push gives {label(other)} the name {label(unit)} again.")
         for unit in units(result.written):
             self._mark_current(target, unit, view.values)
         self._hold_named(writer, before, result)
@@ -684,10 +706,45 @@ class Engine:
             return
         # Before the answer to a conflict, nobody knows if the old name stays.
         open_ = set() if resolved else {c.address[0] for c in view.merged.conflicts}
-        for unit in _twins(target, wanted, open_):
+        for unit in _twins(target, wanted, open_, view.local.state.names()):
             wanted.remove(unit)
             reason = "another item has this name in upper or lower case"
             self._leave(result, view, target, base, unit, reason)
+
+    def _other_names(self, view: View, unit: Address) -> list[Address]:
+        """Items of the repository with this name in another case. On macOS and Windows, the two
+        names are one file."""
+        if unit[1] or self.machine.os not in ("macos", "windows"):
+            return []
+        if any(True for _ in view.remote.state.under(unit)):
+            return []
+        there = (u for u in units(view.remote.state.leaves()) if not u[1])
+        return [u for u in there if folded(u[0]) == folded(unit[0])]
+
+    def _keep_name(
+        self, view: View, target: State, wanted: list[Address], unit: Address
+    ) -> list[Address]:
+        """The repository has this item under a name in another case, and the user keeps the
+        version of this machine. So the next push brings the name of this machine back. Returns
+        the other names."""
+        if unit in units(address for address, _ in view.remote.refused):
+            return []  # the repository has both names
+        here = {folded(file): file for file in view.local.state.names()}
+        others = self._other_names(view, unit)
+        for other in others:
+            for file, value in list(view.remote.state.under(other)):
+                name = here.get(folded(file), unit[0] + file[len(other[0]) :])
+                if target.get((name, ())) is MISSING:  # the user did not decide about this file
+                    target.put((name, ()), value)
+            target.take(State(), other)
+            if other in wanted:
+                wanted.remove(other)
+        changed = dict(target.under(unit)) != dict(view.local.state.under(unit))
+        if changed and unit not in wanted:
+            wanted.append(unit)
+        elif not changed and unit in wanted:
+            wanted.remove(unit)
+        return others
 
     def _recover(self) -> None:
         """A pull stopped after it wrote files. Then a file of this machine can be new only
@@ -751,6 +808,8 @@ class Engine:
         if self.store.guest:
             raise SyncError(GUEST)
         with self.lock():
+            if self.store.guest:  # another run can start guest mode while this one waits
+                raise SyncError(GUEST)
             return self._export(full=full, with_secrets=with_secrets)
 
     def _export(self, *, full: bool, with_secrets: bool) -> bytes:
@@ -1328,12 +1387,19 @@ class Engine:
             if view.report.scan_error:
                 raise SyncError(f"the secret scan is not complete: {view.report.scan_error}")
             self._own_rules(view)
+            warned = self._hold_back(view)
             result = Result(left={a: view.local.held[a] for a in view.local.stopped})
             changed = units(view.merged.outgoing)
             self._plan("Changes in the repository:", view.remote.state, view.merged.state, changed)
             for area, reason in view.local.held.items():
+                if self.private and reason == IN_PRIVATE:
+                    continue  # the item belongs to the portable repository now
                 if any(True for _ in view.remote.state.under(area)) or reason not in _QUIET:
                     self.say(f"  not sent: {label(area)}: {reason}")
+            for address, text in warned.items():
+                self.say(f"  {label(address)}: {text}")
+            if warned:
+                self.say("  Make sure that the new text is no secret: aisync diff")
             for conflict in view.merged.conflicts:
                 self.say(f"  ! {label(conflict.address)}: changed on both sides. Run: aisync pull")
             warnings = view.report.of(Severity.WARN)
@@ -1360,6 +1426,36 @@ class Engine:
             result.written = changed
             self.say(f"{counted(len(changed), 'change')} pushed.")
             return result
+
+    def _hold_back(self, view: View) -> dict[Address, str]:
+        """Take changes out of a push that can do harm. Without a terminal, nobody can agree to
+        a warning, so it stops its item too. Returns the warnings for the plan."""
+
+        def hold(unit: Address, reason: str) -> None:
+            view.local.held[unit] = reason
+            view.local.stopped.add(unit)
+            view.merged.state.take(view.remote.state, unit)
+            view.merged.outgoing = [a for a in view.merged.outgoing if not covers(unit, a)]
+
+        for unit in units(view.merged.outgoing):
+            others = [
+                o
+                for o in self._other_names(view, unit)
+                if any(True for _ in view.merged.state.under(o))
+            ]
+            if others and any(True for _ in view.merged.state.under(unit)):
+                hold(unit, f"the repository has this name in upper or lower case: {others[0][0]}")
+        warned = {}
+        for address in view.merged.outgoing:
+            sides = (s.get(address) for s in (view.remote.state, view.merged.state))
+            if names := _plain_now(*sides, address[1]):
+                text = f"held the secret {', '.join(sorted(names))}, and gets plain text now"
+                warned[address] = text
+        if not self.interactive:
+            for address, text in warned.items():
+                hold(unit_of(address), f"{text}. To send it, push in a terminal")
+            return {}
+        return warned
 
     def _account_areas(self, view: View) -> list[Address]:
         """Items that belong to an account now. An earlier push can have sent them."""
@@ -1665,13 +1761,42 @@ def view_addresses(merged: Merged, file: str, wanted: Iterable[Address]) -> Iter
             yield address
 
 
-def _twins(target: State, wanted: list[Address], skip: set[str]) -> list[Address]:
-    """Units with a file that is the same as another file on macOS and Windows."""
+def _twins(target: State, wanted: list[Address], skip: set[str], here: set[str]) -> list[Address]:
+    """Units with a file that is the same as another file on macOS and Windows. A file that is
+    `here` keeps its name."""
     names: dict[str, str] = {}
-    arriving = {file for unit in wanted for file, _ in target.under(unit)}
-    for file in sorted(target.names() - skip, key=lambda f: (f in arriving, f)):
+    for file in sorted(target.names() - skip, key=lambda f: (f not in here, f)):
         names.setdefault(folded(file), file)
-    return [u for u in wanted if any(names.get(folded(f), f) != f for f, _ in target.under(u))]
+
+    def is_twin(file: str) -> bool:
+        return file not in skip and names.get(folded(file), file) != file
+
+    return [u for u in wanted if any(is_twin(file) for file, _ in target.under(u))]
+
+
+def _plain_now(old: Any, new: Any, key: tuple[str, ...]) -> set[str]:
+    """Names of the secrets that a place held, if it gets plain text."""
+    if isinstance(old, Blob) and isinstance(new, Blob):
+        return plain_now(old.text or "", new.text or "")
+    if any(side is MISSING or isinstance(side, Blob) for side in (old, new)):
+        return set()
+    # The entries of a list have no fixed place, so they count together.
+    sides: list[dict[tuple[str, ...], set[str]]] = [{}, {}]
+    for side, value in zip(sides, (old, new), strict=True):
+        for place, text in (*strings(value, key), *numbers(value, key)):
+            number = next((n for n, part in enumerate(place) if part.isdigit()), len(place))
+            side.setdefault(place[:number], set()).add(text)
+    result = set()
+    for place, texts in sides[0].items():
+        now = {
+            text
+            for other, found in sides[1].items()
+            if place[: len(other)] == other or other[: len(place)] == place
+            for text in found
+        }
+        if now - texts:
+            result |= replaced_names(" ".join(texts), " ".join(now))
+    return result
 
 
 def _files(state: State, unit: Address) -> list[str]:
