@@ -29,7 +29,7 @@ from .private import restrict
 from .secrets import MissingSecrets, Placeholders, capture_item, capture_piece
 from .shipped import Shipped, apply_difference
 from .sides import IN_PRIVATE, Side
-from .snapshots import Snapshot
+from .snapshots import Snapshot, fingerprint_of
 from .state import (
     MISSING,
     SHARED_FILES,
@@ -101,18 +101,6 @@ class Values:
 
 def digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
-
-
-def fingerprint_of(file: Path) -> str:
-    """A hash of what is at a place: a link, a file, a folder, or nothing."""
-    if file.is_symlink():
-        return "link:" + os.readlink(file)
-    if file.is_dir():
-        return "folder"
-    try:
-        return digest(file.read_bytes())
-    except FileNotFoundError:
-        return ""
 
 
 def capture(

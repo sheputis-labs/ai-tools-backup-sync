@@ -107,11 +107,15 @@ class SecretStore:
 
     def forget_all(self) -> list[str]:
         """Delete each value. Returns the names that the keychain did not delete."""
-        failed = []
+        failed, in_file = [], self.in_file
         for name in list(self.purposes):
             self.delete(name)
+            if self.keychain is None:
+                if name not in in_file:
+                    failed.append(name)  # an earlier session put it in a keychain
+                continue
             try:
-                left = self.keychain and self.keychain.get_password(self._service, name)
+                left = self.keychain.get_password(self._service, name)
             except KeyringError:
                 left = True
             if left:

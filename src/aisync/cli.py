@@ -55,8 +55,8 @@ ERRORS = (
 
 # A new command is off in guest mode until somebody adds it here.
 GUEST_COMMANDS = {
-    *("setup", "remove", "undo", "restore", "inventory", "check", "status", "secrets", "doctor"),
-}
+    *("setup", "remove", "undo", "inventory", "check", "status", "secrets", "doctor"),
+}  # an archive comes with `setup`, so `restore` is not here
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = _parser().parse_args(argv)
     try:
-        if not args.guest and Store.open(_machine()).guest:
+        if not args.for_guests and Store.open(_machine()).guest:
             raise InitStopped(GUEST)
         return args.run(args)
     except ERRORS as error:
@@ -80,7 +80,7 @@ def _parser() -> argparse.ArgumentParser:
 
     def add(name: str, run, text: str) -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=text)
-        command.set_defaults(run=run, guest=name in GUEST_COMMANDS)
+        command.set_defaults(run=run, for_guests=name in GUEST_COMMANDS)
         return command
 
     only = f"an item, or groups with commas: {', '.join(GROUPS)}"

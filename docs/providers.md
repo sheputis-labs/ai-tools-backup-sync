@@ -97,9 +97,9 @@ This applies to all three tools.
 - It never replaces a file or a setting that exists without your answer. For `CLAUDE.md`, you can keep yours, take the other one, or keep both texts in one file.
 - `--only` limits the setup to items or groups: instructions, skills, plugins, styling, keys, and settings.
 - A second setup from the same source changes nothing. A setup from a newer source changes only what is new.
-- With `--guest`, nothing can leave the machine. Push, pull, export, `init`, `opt-in`, `role`, `marker`, `classify`, and `aisync secrets backup` are off until `aisync remove`.
+- With `--guest`, nothing can leave the machine. Push, pull, export, `init`, `opt-in`, `role`, `marker`, `classify`, `restore`, and `aisync secrets backup` are off until `aisync remove`. To bring an archive, use `aisync setup`.
 - A guest gets no account items, no values of another machine, and no vault. If an MCP server needs a secret, the tool asks for a value for this machine, or leaves the server out.
-- The state of a guest machine holds no account name, no repository address, and no list of markers. For updates, run the setup again with the same source.
+- The state of a guest machine holds no account name, no repository address, and no list of markers. For updates, run the setup again with the same source. A machine with a connected repository cannot become a guest before `aisync remove --keep-files`.
 
 ## Settings that a company manages
 
@@ -121,8 +121,9 @@ This applies to Claude Code only. The tool reads these settings, and never chang
 - `aisync remove` brings back the files from before the first write of aisync, on a guest machine and on your own machines. It also deletes the stored secrets, the snapshots, and the state.
 - It removes the downloads and the data of plugins that aisync added. Plugins that you had before stay.
 - In `~/.claude.json`, it changes only the MCP servers. Claude Code changes this file all the time, so the rest stays as it is.
-- If a file changed after the last write of aisync, the tool names the changed settings and asks what to do. You can remove only what aisync wrote, bring back the earlier file, or keep the file. The question can also show the difference.
-- If a step does not work, the state stays. You can run the command again.
+- If you changed a file after its first write by aisync, the tool names the changed settings and asks what to do. This is also true if a later pull, setup, or undo wrote the file again. You can remove only what aisync wrote, bring back the earlier file, or keep the file. The question can also show the difference.
+- If a file changes while the question is open, the tool leaves it as it is and says so.
+- If a step does not work, the state stays. An example is a secret in a keychain that the session cannot open, for example over SSH. You can run the command again.
 - `aisync remove --keep-files` ends the sync and keeps all items.
 - The repository and your other machines do not change.
 

@@ -10,8 +10,10 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from .documents import DocumentError, parse
 from .private import write_private
-from .snapshots import SnapshotError, top_values
+from .snapshots import SnapshotError, fingerprint_of, top_values
+from .state import MISSING, copy, equal
 
 FOLDER = "before"
 
@@ -22,6 +24,7 @@ class Before:
         self.files: dict[str, dict] = {}
         self.plugins: list[str] = []  # names that aisync added to settings.json
         self.markets: list[str] = []
+        self._live: dict[str, dict | None] = {}  # tables just before a write
         file = folder / "manifest.json"
         if not file.is_file():
             return
@@ -56,6 +59,7 @@ class Before:
 
         `names` limits the record to these keys, for a file that also holds account data.
         """
+        self.look(path)
         entry = self.files.get(str(path))
         if entry is None:
             number = len(self.files)
@@ -71,11 +75,40 @@ class Before:
             known = entry.setdefault("names", [])
             new = [n for n in names if n not in known]
             old = json.loads(self.content(f"{entry['number']}.old")) if known else {}
-            if path.is_file():
-                old |= top_values(path.read_bytes(), new)
-            self._keep(f"{entry['number']}.old", json.dumps(old).encode())
+            more = top_values(path.read_bytes(), new) if path.is_file() else {}
+            self._keep(f"{entry['number']}.old", json.dumps(old | more).encode())
+            if entry["after"] is not None:
+                ours = self.values(entry, "new") | more
+                self._keep(f"{entry['number']}.new", json.dumps(ours).encode())
             known += new
+        self._live[str(path)] = self._table(path, entry)
         self.save()
+
+    def look(self, path: Path) -> None:
+        """Before a write or an undo: notice what the user changed after the last write.
+
+        `aisync remove` must not take such a change for content of aisync.
+        """
+        entry = self.files.get(str(path))
+        if entry is None or entry["after"] is None:
+            return
+        table = self._live[str(path)] = self._table(path, entry)
+        if entry.get("names"):
+            same = table is not None and equal(table, self.values(entry, "new"))
+        else:
+            same = fingerprint_of(path) == entry["after"]
+        entry["edited"] = entry.get("edited", False) or not same
+
+    def _table(self, path: Path, entry: Mapping[str, Any]) -> dict | None:
+        """The content as data. None for text, and for a file that does not parse."""
+        if path.is_symlink() or not path.is_file():
+            return {}
+        try:
+            if entry.get("names"):
+                return top_values(path.read_bytes(), entry["names"])
+            return parse(path.read_text("utf-8-sig"), path.suffix[1:]).data
+        except (SnapshotError, DocumentError, UnicodeDecodeError, OSError):
+            return None
 
     def wrote(self, path: Path, after: str, made: Iterable[Path] = ()) -> None:
         """After a write, or after an undo."""
@@ -84,13 +117,50 @@ class Before:
             return
         entry["after"] = after
         entry["made"] += [str(p) for p in made if str(p) not in entry["made"]]
-        if path.is_file() and not path.is_symlink():
+        if entry.get("edited"):
+            self._add_ours(path, entry)
+        elif path.is_file() and not path.is_symlink():
             content = path.read_bytes()
             if entry.get("names"):
                 content = json.dumps(top_values(content, entry["names"])).encode()
             self._keep(f"{entry['number']}.new", content)
         self.save()
 
+    def _add_ours(self, path: Path, entry: Mapping[str, Any]) -> None:
+        """The file holds changes of the user, so only this write joins the content of aisync."""
+        before, after = self._live.get(str(path)), self._table(path, entry)
+        name = f"{entry['number']}.new"
+        if before is None or after is None or not (self.folder / name).is_file():
+            return
+        if entry.get("names"):
+            ours = self.values(entry, "new")
+            _carry(ours, before, after)
+            self._keep(name, json.dumps(ours).encode())
+        else:
+            document = parse(self.content(name).decode("utf-8-sig"), path.suffix[1:])
+            _carry(document.data, before, after)
+            self._keep(name, document.dump().encode())
+
     def values(self, entry: Mapping[str, Any], side: str) -> dict:
         """The top-level keys of a file that also holds account data."""
         return json.loads(self.content(f"{entry['number']}.{side}"))
+
+
+def _carry(ours: Any, before: Mapping, after: Mapping) -> None:
+    """Make the change between two tables in a third table."""
+    for name in dict.fromkeys((*before, *after)):
+        old, new, value = (t.get(name, MISSING) for t in (before, after, ours))
+        if equal(old, new):
+            continue
+        if new is MISSING:
+            ours.pop(name, None)
+        elif isinstance(new, Mapping) and isinstance(value, Mapping):
+            _carry(value, old if isinstance(old, Mapping) else {}, new)
+        elif isinstance(new, Mapping) and isinstance(old, Mapping):
+            ours[name] = {}
+            _carry(ours[name], old, new)
+        elif all(isinstance(v, list) for v in (old, new)):
+            kept = [v for v in value if v in new] if isinstance(value, list) else []
+            ours[name] = [*kept, *(copy(v) for v in new if v not in old and v not in kept)]
+        else:
+            ours[name] = copy(new)

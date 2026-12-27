@@ -528,6 +528,10 @@ class Engine:
         target, base = view.merged.state, view.remote.state.clone()
         wanted = units(view.merged.incoming)
         clashes = [unit_of(c.address) for c in view.merged.conflicts]
+        known = units([*view.remote.state.leaves(), *view.local.state.leaves()])
+        for name in (n for n in only if n not in GROUPS):
+            if not any(_selected(u, [name]) for u in known):
+                raise SyncError(f"there is no item and no group with the name {name}")
         selected = _selection(view.remote.state, [*wanted, *clashes], only)
         writer = Writer(self.machine, view.local, target, view.values)
         for unit in list(wanted):
@@ -595,6 +599,8 @@ class Engine:
     def _hold_named(self, writer: Writer, before: set[str], result: Result) -> None:
         """A setting that arrives can name a file that was only on this machine. That is no
         decision of the user to send the file."""
+        if self.store.guest:
+            return  # nothing leaves a guest machine
         written = {file for file, _ in result.written}
         for file in self._sent_files() - before:
             came = any(covers((file, ()), (f, ())) for f in written)
@@ -1388,6 +1394,8 @@ class Engine:
             self.say("This brings back the files from before the last write:")
             for entry in (e for s in found for e in s.entries):
                 self.say(f"  {entry['path']}")
+            if not self.interactive:
+                raise Stopped("nothing changed. An undo needs a terminal")
             self._confirm("Bring them back?", False)
             kept = [path for snapshot in found for path in self._undo_one(snapshot)]
             if kept:
@@ -1399,6 +1407,7 @@ class Engine:
     def _undo_one(self, snapshot: Snapshot) -> list[str]:
         kept = []
         for entry in reversed(list(snapshot.entries)):
+            self.before.look(Path(entry["path"]))
             if self._restore(snapshot, entry):
                 self.before.wrote(Path(entry["path"]), fingerprint_of(Path(entry["path"])))
                 snapshot.drop(entry)

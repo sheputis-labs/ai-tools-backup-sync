@@ -20,7 +20,7 @@ from aisync.secretstore import SecretStore
 from aisync.setup import Setup, groups
 from aisync.setup import Source as From
 from aisync.snapshots import SnapshotError
-from aisync.store import Store
+from aisync.store import Connection, Store
 from aisync.sync import Stopped, SyncError
 
 TOOLS = {"source": {"source": "github", "repo": "someone/tools"}}
@@ -236,7 +236,13 @@ def test_each_command_is_off_in_guest_mode_by_default(station, archive, monkeypa
     monkeypatch.setattr(cli, "_machine", lambda: station.machine)
     parser = cli._parser()
     commands = next(a for a in parser._actions if hasattr(a, "choices") and a.choices).choices
-    needed = {"opt-in": ["x"], "export": ["x"], "classify": ["x", "sync"], "secrets": ["backup"]}
+    needed = {
+        "opt-in": ["x"],
+        "export": ["x"],
+        "restore": ["x"],
+        "classify": ["x", "sync"],
+        "secrets": ["backup"],
+    }
     off = {*commands} - cli.GUEST_COMMANDS | {"secrets"}
     assert {"push", "pull", "init", "export", "opt-in", "role", "marker", "classify"} <= off
     for name in off:
@@ -368,6 +374,14 @@ def test_items_that_have_no_effect_are_reported(station, archive):
     ):
         assert text in station.text
     assert "A company" not in Station.text.fget(station).split("Next steps")[1]
+
+
+def test_a_permission_mode_that_the_company_turns_off():
+    rule = {"permissions": {"disableBypassPermissionsMode": "disable"}}
+    policy = Policy((Source("test", rule),))
+    address = ("claude/settings.json", ("permissions",))
+    assert "permission mode" in policy.effect(address, {"defaultMode": "bypassPermissions"})
+    assert not policy.effect(address, {"defaultMode": "plan"})
 
 
 STRICT, BLOCKED = "strictKnownMarketplaces", "blockedMarketplaces"
@@ -522,6 +536,125 @@ def test_undo_and_later_pulls_keep_the_first_state(station, company, archive, fi
     assert station.json(".claude/settings.json")["model"] == "opus"
     assert station.remove(yes=True) == [] and "changed after" not in station.text
     assert content(station.home) == company
+
+
+def test_only_the_option_starts_guest_mode():
+    parse = cli._parser().parse_args
+    assert not parse(["setup", "x"]).guest and parse(["setup", "x", "--guest"]).guest
+
+
+@pytest.mark.parametrize("step", ["setup", "undo"])
+def test_changes_of_the_user_before_a_later_write(station, company, archive, first, tmp_path, step):
+    """A second setup or an undo must not make them look like content of aisync."""
+    station.answers["  > "] = "r"
+    station.setup(archive)
+    station.settings(mine=1, permissions={"allow": ["Bash(ls:*)"]})
+    state = station.json(".claude.json")
+    state["mcpServers"]["mine"] = {"command": "my-server"}
+    station.write(".claude.json", state)
+    station.write(".claude/CLAUDE.md", station.read(".claude/CLAUDE.md") + "My later line\n")
+    first.settings(model="haiku", verbose=True)
+    first.write(".claude/CLAUDE.md", "My new first line\nMy own rules\n")
+    servers = first.json(".claude.json")["mcpServers"]
+    first.write(".claude.json", {"mcpServers": {**servers, "new": {"command": "node"}}})
+    newer = tmp_path / "newer.zip"
+    newer.write_bytes(first.engine().export())
+    station.setup(newer)
+    assert station.json(".claude/settings.json")["model"] == "haiku"
+    assert {"mine", "new", "db"} == {*station.json(".claude.json")["mcpServers"]}
+    if step == "undo":
+        station.engine().undo()
+
+    station.interactive = False
+    with pytest.raises(Stopped):
+        station.remove(yes=True)
+    station.interactive = True
+    station.answers = {"settings.json holds": "m", ".claude.json holds": "m", "CLAUDE.md": "k"}
+    assert station.remove() == []
+    got = station.json(".claude/settings.json")
+    assert got["model"] == "sonnet" and got["mine"] == 1 and "verbose" not in got
+    assert got["permissions"] == {"allow": ["Bash(ls:*)"]} and "tui" not in got
+    assert station.json(".claude.json")["mcpServers"] == {"mine": {"command": "my-server"}}
+    assert "My later line" in station.read(".claude/CLAUDE.md")
+
+
+def test_the_earlier_file_comes_back_after_a_rename_in_another_case(station, first, tmp_path):
+    first.write(".claude/rules/Style.md", "same\n")
+    station.write(".claude/rules/Style.md", "same\n")
+    before = content(station.home)
+    station.answers["  > "] = "r"
+    for number in range(2):
+        file = tmp_path / f"{number}.zip"
+        file.write_bytes(first.engine().export())
+        station.setup(file)
+        (first.home / ".claude/rules/Style.md").unlink(missing_ok=True)
+        first.write(".claude/rules/style.md", "new\n")
+    assert station.read(".claude/rules/style.md") == "new\n"
+    assert station.remove(yes=True) == []
+    assert content(station.home) == before
+
+
+def test_a_change_during_the_removal(station, company, archive):
+    station.answers["  > "] = "r"
+    station.setup(archive)
+    engine = station.engine()
+
+    def answer(prompt):
+        if "Remove all" in prompt:
+            station.settings(late=1)
+        return "y"
+
+    engine.ask = answer
+    (problem,) = Removal(engine).run()
+    assert "settings.json" in problem and "changed during the removal" in problem
+    assert station.json(".claude/settings.json")["late"] == 1 and station.store.guest
+
+
+def test_a_value_in_a_keychain_that_is_not_here(station, archive):
+    station.setup(archive)
+    engine = station.engine()
+    engine.secrets._save(engine.secrets._file, {})  # as if the value was in a keychain
+    assert Removal(engine).run(yes=True) == ["the keychain did not delete DB_DB_TOKEN"]
+    assert "has no keychain" in station.text and station.store.guest
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs file modes")
+def test_a_closed_folder_of_the_company(tmp_path, monkeypatch):
+    folder = tmp_path / "company"
+    (folder / "managed-settings.d").mkdir(parents=True)
+    (folder / "managed-settings.d").chmod(0)
+    try:
+        assert [s.unreadable for s in folder_sources(folder)] == [True]
+    finally:
+        (folder / "managed-settings.d").chmod(0o700)
+
+    real = Path.is_file
+
+    def is_file(path, **options):
+        if path.name == "managed-mcp.json":
+            raise PermissionError(13, "closed")
+        return real(path, **options)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    assert any("managed-mcp.json" in name for name in read("linux", tmp_path, {}).unreadable)
+
+
+def test_a_private_connection_stops_a_guest_setup(station, archive):
+    store = station.store
+    store.connections["private"] = Connection("https://example.com/me/private.git")
+    store.save()
+    with pytest.raises(InitStopped, match="connected to a private repository"):
+        station.setup(archive)
+    store.connections = {}
+    store.local.roles = ["acme-client"]
+    store.save()
+    station.setup(archive)
+    assert "acme" not in (station.store.folder / "machine.toml").read_text("utf-8")
+
+
+def test_a_name_that_no_item_has(station, archive):
+    with pytest.raises(SyncError, match="stiling"):
+        station.setup(archive, only=["stiling"])
 
 
 def test_removal_deletes_the_downloads_of_new_plugins_only(station, company, archive):

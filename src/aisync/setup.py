@@ -68,9 +68,16 @@ class Setup:
                 "this machine is connected to a repository already. Use aisync pull or aisync "
                 "restore. To start again, run: aisync remove --keep-files"
             )
+        if store.connections:
+            raise InitStopped(
+                "this machine is connected to a private repository. To start again, run: "
+                "aisync remove --keep-files"
+            )
         if store.guest and not guest:
             say("This machine stays in guest mode. To end guest mode, run: aisync remove")
         store.guest = store.guest or guest
+        if store.guest:
+            store.local.roles = []  # a role can name a client
         self._describe()
         if source.file is None and not store.guest:
             if dry_run:

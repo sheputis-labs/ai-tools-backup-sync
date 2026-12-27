@@ -4,6 +4,7 @@ Claude Code enforces them itself. The report tells the user which items have no 
 """
 
 import json
+import os
 import plistlib
 import re
 import sys
@@ -140,11 +141,23 @@ class Policy:
             return f"{_COMPANY} turn off your own status line"
         if key[0] == "permissions" and self.on("allowManagedPermissionRulesOnly"):
             return f"{_COMPANY} ignore your own permission rules"
+        if key[0] == "permissions" and self._mode_is_off(value, key):
+            return f"{_COMPANY} do not allow this permission mode"
         if key[0] == "model" and self._limits_models(value):
             return f"{_COMPANY} limit the models"
         if any(_overrides(_at(s.data, key), value) for s in self.applied):
             return f"{_COMPANY} have another value, and that value wins"
         return ""
+
+    def _mode_is_off(self, value: Any, key: tuple[str, ...]) -> bool:
+        mode = value if key[-1] == "defaultMode" else _at(value, ("defaultMode",))
+        name = {"bypassPermissions": "disableBypassPermissionsMode", "auto": "disableAutoMode"}
+        if mode not in name:
+            return False
+        places = ((name[mode],), ("permissions", name[mode]))
+        return any(
+            _at(s.data, place) in ("disable", True) for s in self.applied for place in places
+        )
 
     def _limits_models(self, model: Any) -> bool:
         allowed = self.entries("availableModels")
@@ -287,18 +300,24 @@ def read(os_name: str, home: Path, env: Mapping[str, str]) -> Policy:
     sources += files
     if os_name == "windows":
         sources += [Source(s.name, s.data, admin=False) for s in _registry("HKEY_CURRENT_USER")]
-    return Policy(tuple(sources), (folder / "managed-mcp.json").is_file())
+    servers = folder / "managed-mcp.json"
+    try:
+        return Policy(tuple(sources), servers.is_file())
+    except OSError:
+        hidden = Source(str(servers), unreadable=True)
+        return Policy((*sources, hidden), False)
 
 
 def folder_sources(folder: Path) -> Iterator[Source]:
     """`managed-settings.json` and the files in `managed-settings.d` count as one source."""
     joined: dict[str, Any] = {}
     parts = folder / "managed-settings.d"
+    unreadable, more = False, []
     try:
-        more = sorted(parts.glob("*.json")) if parts.is_dir() else []
+        names = os.listdir(parts) if parts.is_dir() else []  # `glob` hides a closed folder
+        more = sorted(parts / n for n in names if n.endswith(".json"))
     except OSError:
-        more = []
-    unreadable = False
+        unreadable = True
     for file in (folder / "managed-settings.json", *more):
         for source in _file(str(folder), file):
             unreadable |= source.unreadable

@@ -14,7 +14,7 @@ from . import extensions
 from .claude import marketplaces
 from .connect import remove_folder
 from .documents import DocumentError, parse
-from .live import fingerprint_of, replace_file
+from .live import fingerprint_of, replace_file, still_there
 from .secretcli import WANTED
 from .snapshots import SnapshotError, top_values
 from .state import MISSING, equal
@@ -34,6 +34,7 @@ class Removal:
     engine: Engine
     kept: list[Path] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    seen: dict[str, Any] = field(default_factory=dict)  # the content at the time of the plan
 
     def __post_init__(self) -> None:
         self.machine, self.store = self.engine.machine, self.engine.store
@@ -45,13 +46,15 @@ class Removal:
             self.say("aisync has no state on this machine.")
             return []
         with self.engine.lock():
-            files = {} if keep_files else self._changed()
-            later = [path for path, how in files.items() if how == "changed"]
+            files = [] if keep_files else self._changed()
+            later = [path for path, how in files if how == "changed"]
             self._plan(files, keep_files)
             if later and not self.engine.interactive:
                 raise Stopped("some files changed later. Run aisync remove in a terminal")
             self.engine._confirm("Remove all of this?", yes)
-            for path, how in files.items():
+            # Two names can be one file in another case, so the earlier files come last.
+            records = self.before.files
+            for path, how in sorted(files, key=lambda f: records[str(f[0])]["kind"] != "absent"):
                 try:
                     self._file(path, how)
                 except (OSError, DocumentError, SnapshotError) as error:
@@ -63,6 +66,8 @@ class Removal:
                 self.engine._after_write(["herdr/config.toml"] if self._herdr(files) else [])
             for name in self.engine.secrets.forget_all():
                 self.problems.append(f"the keychain did not delete {name}")
+            if self.engine.secrets.keychain is None and self.engine.secrets.purposes:
+                self.say("This session has no keychain. Use a session on the desktop.")
         if self.problems:
             self.say("Not complete:")
             for problem in self.problems:
@@ -76,23 +81,30 @@ class Removal:
 
     # The plan.
 
-    def _changed(self) -> dict[Path, str]:
+    def _changed(self) -> list[tuple[Path, str]]:
         """Each file that aisync wrote and that is not in its first state."""
-        result = {}
+        result = []
         for name, entry in self.before.files.items():
             path = Path(name)
+            edited = entry.get("edited", False)
+            now = self.seen[name] = self._content(path, entry)
             if entry.get("names"):
-                now, was = self._now(path, entry), self.before.values(entry, "old")
+                was = self.before.values(entry, "old")
                 if now is not None and equal(now, was):
                     continue
                 ours = entry["after"] is not None and equal(now, self.before.values(entry, "new"))
             else:
-                now = fingerprint_of(path)
                 if now == entry["was"]:
                     continue
                 ours = now == entry["after"]
-            result[path] = "ours" if ours else "changed"
+            result.append((path, "ours" if ours and not edited else "changed"))
         return result
+
+    def _content(self, path: Path, entry: Mapping) -> Any:
+        if entry.get("names"):
+            return self._now(path, entry)
+        exact = not os.path.lexists(path) or still_there(path, self.machine.home)
+        return fingerprint_of(path) if exact else ""  # this is a file with a newer name
 
     @staticmethod
     def _now(path: Path, entry: Mapping) -> dict | None:
@@ -102,12 +114,12 @@ class Removal:
         except SnapshotError:
             return None
 
-    def _plan(self, files: Mapping[Path, str], keep_files: bool) -> None:
+    def _plan(self, files: list[tuple[Path, str]], keep_files: bool) -> None:
         self.say("This removes aisync from this machine:")
-        for path, how in files.items():
+        for path, how in files:
             entry = self.before.files[str(path)]
             if how == "changed":
-                self.say(f"  ! {path}, changed after the last write of aisync")
+                self.say(f"  ! {path}, holds changes that are not from aisync")
             elif entry.get("names"):
                 self.say(f"  ~ {path}, only: {', '.join(entry['names'])}")
             elif entry["kind"] == "absent":
@@ -123,14 +135,17 @@ class Removal:
         if keep_files:
             self.say("All items stay in the folders of their tools.")
 
-    def _herdr(self, files: Mapping[Path, str]) -> bool:
-        return any(p.name == "config.toml" and p.parent.name == "herdr" for p in files)
+    def _herdr(self, files: list[tuple[Path, str]]) -> bool:
+        return any(p.name == "config.toml" and p.parent.name == "herdr" for p, _ in files)
 
     # Files.
 
     def _file(self, path: Path, how: str) -> None:
         entry = self.before.files[str(path)]
         answer = "b" if how == "ours" else self._ask(path, entry)
+        now, seen = self._content(path, entry), self.seen[str(path)]
+        if now != seen and not (isinstance(seen, dict) and equal(now, seen)):
+            raise OSError(0, "the file changed during the removal, so it stays as it is")
         if answer == "k":
             self.kept.append(path)
         elif entry.get("names"):
@@ -195,7 +210,7 @@ class Removal:
     def _ask(self, path: Path, entry: dict) -> str:
         entry["format"] = "toml" if path.suffix == ".toml" else "json"
         sides = self._tables(path, entry)
-        self.say(f"\n{path} changed after the last write of aisync.")
+        self.say(f"\n{path} holds changes that are not from aisync.")
         if sides:
             names = list(_differences(sides[1], sides[0]))
             self.say("  Changed: " + ", ".join(names[:20]) + (" ..." if len(names) > 20 else ""))

@@ -1,5 +1,6 @@
 """Copies of live files from before a write, so that `aisync undo` can bring them back."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -83,6 +84,18 @@ class Snapshot:
     def file(self, name: str) -> bytes | None:
         file = self.folder / name
         return file.read_bytes() if file.is_file() else None
+
+
+def fingerprint_of(file: Path) -> str:
+    """A hash of what is at a place: a link, a file, a folder, or nothing."""
+    if file.is_symlink():
+        return "link:" + os.readlink(file)
+    if file.is_dir():
+        return "folder"
+    try:
+        return hashlib.sha256(file.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return ""
 
 
 def top_values(content: bytes, names: Iterable[str]) -> dict:

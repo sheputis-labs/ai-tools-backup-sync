@@ -12,7 +12,7 @@
 - **THEN** the system changes nothing
 
 ### Requirement: Guest mode
-With `--guest`, the machine SHALL receive portable items, and only through `aisync setup`. The system MUST NOT push, open or create a vault, apply account items, or store the name of a personal account or the address of the repository. The mode SHALL stay active until the user removes the setup.
+With `--guest`, the machine SHALL receive portable items, and only through `aisync setup`. The system MUST NOT push, open or create a vault, apply account items, or store the name of a personal account or the address of the repository. The mode SHALL stay active until the user removes the setup. Without `--guest`, the setup SHALL connect the machine, and the mode SHALL be off.
 
 #### Scenario: Push from a guest
 - **WHEN** the user runs `aisync push` on a guest machine
@@ -61,3 +61,11 @@ The user SHALL be able to limit a setup to groups: instructions, skills, plugins
 #### Scenario: File with later changes
 - **WHEN** the user changed `settings.json` after the setup
 - **THEN** the system names each changed setting, can show the difference, and asks what to keep
+
+#### Scenario: Second setup after a change
+- **WHEN** the user changed `settings.json`, and a later setup, pull, or undo wrote the file again
+- **THEN** the change of the user still counts as a change, and the system asks
+
+#### Scenario: Keychain that is not available
+- **WHEN** a secret is in the keychain, and the session of the removal has no keychain
+- **THEN** the system names the secret, says that the removal is not complete, and keeps its state
