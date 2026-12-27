@@ -14,7 +14,7 @@ from test_sync import Box, history
 
 from aisync import cli, github, terminal
 from aisync.archive import ArchiveError, unpack
-from aisync.connect import Connector, InitStopped
+from aisync.connect import Connector, InitStopped, remove_folder
 from aisync.github import GitHub, GitHubError, accounts
 from aisync.model import Item, SyncClass
 from aisync.repository import BehindError
@@ -689,7 +689,7 @@ def test_a_new_repository_after_a_leak(one, two, hub):
     assert not (two.home / rule).exists() and (one.home / rule).exists()
     hub.repos.pop(name)
     hub.repos["gone"] = {"id": 0}
-    shutil.rmtree(hub.path(name))
+    remove_folder(hub.path(name))
     for machine in (one, two):
         machine.init(**{"Connect to another repository": "y"})
         machine.side().pull(yes=True)
