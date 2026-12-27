@@ -1,6 +1,7 @@
 """Ask the user about each open finding and undecided item, and store the answers."""
 
 from collections.abc import Callable
+from typing import Any
 
 from .analysis import Report, analyze
 from .findings import SYSTEMS, Finding, Severity
@@ -12,7 +13,6 @@ from .markers import collect_markers, marker_pattern
 from .model import Item, SyncClass
 from .secrets import Scanner, check_secret_name
 from .secretstore import SecretStore
-from .state import State
 from .store import Store, StoreError
 from .variables import VariableError
 
@@ -38,14 +38,14 @@ def resolve(
     say: Callable[[str], None] = print,
     secrets: SecretStore | None = None,
     scan: Scanner | None = None,
-    base: State | None = None,
+    **facts: Any,
 ) -> Report:
-    """`base` is the last synced state."""
+    """`facts` tells about the repositories, see `Engine.facts`."""
     secrets = secrets or SecretStore(store.folder)
 
     def current() -> Report:
         known = secrets.all()
-        report = analyze(machine, store, known=known, scan=scan, base=base)
+        report = analyze(machine, store, known=known, scan=scan, **facts)
         earlier = {new: old for old, new in report.earlier.items()}
         for secret in report.secrets:
             if secret.name in earlier:

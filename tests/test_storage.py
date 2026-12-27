@@ -855,3 +855,27 @@ def test_a_secret_of_a_private_item_in_a_portable_text(one, hub):
     portable = hub.path("me/ai-tools-config")
     assert "Use ${aisync:secret:DB_TOKEN} here." in commit_files(portable)
     assert b"long-tok-1" not in history(portable)
+
+
+def test_the_note_of_an_item_that_moves_goes_away(one, two, hub):
+    """The item goes to the private repository and back, in the order of `aisync push`."""
+    place, note = "claude/rules/client.md", Store.open(two.machine).folder / "moved.json"
+    server(one, "long-tok-1")
+    one.write(".claude/rules/client.md", "Use long-tok-1 here.\n")
+    one.side().push(yes=True)
+    two.answers = {"hidden": "zq7xk"}
+    two.side().pull()
+    two.init("private")
+    to_private(two, place)
+    two.interactive = False
+    two.side().push(yes=True)
+    two.side(True).push(yes=True)
+    two.interactive = True
+    two.side().push(yes=True)
+    assert not note.exists()
+    choose(two, place, SyncClass.SYNC)
+    two.side().push(yes=True)
+    two.side(True).push(yes=True)
+    assert not note.exists()
+    for end in ("", "-private"):
+        assert b"zq7xk" not in history(hub.path(f"me/ai-tools-config{end}"))

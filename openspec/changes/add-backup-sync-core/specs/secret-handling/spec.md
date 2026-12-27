@@ -23,6 +23,14 @@ The system SHALL scan each item for secrets before it writes to the repository o
 - **WHEN** a value with a clear secret name, such as `password`, is a JSON or TOML number
 - **THEN** the finding has severity `block` and tells the user to write the value in quotes
 
+#### Scenario: Number that is a limit or a time
+- **WHEN** a number has a name such as `maxTokens` or `last_access_token`
+- **THEN** there is no finding
+
+#### Scenario: Same word as a short secret
+- **WHEN** a setting holds a secret of 4 to 7 characters, and the user writes the same word in a text that never held this secret
+- **THEN** the text keeps the word
+
 #### Scenario: Token in an MCP server
 - **WHEN** an MCP server has an `Authorization` header with a token
 - **THEN** the repository gets a placeholder and not the token

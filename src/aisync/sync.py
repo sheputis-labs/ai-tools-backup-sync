@@ -222,8 +222,26 @@ class Engine:
         state = replace(self, private=not self.private).last_synced()
         moved = self._moved()
         for unit in units(moved.leaves()):
-            state.take(moved, unit)
+            if not any(True for _ in state.under(unit)):
+                state.take(moved, unit)
         return state
+
+    def facts(self, side: Side | None = None, base: State | None = None) -> dict[str, Any]:
+        """What the analysis must know about the repositories of this machine. Then each command
+        gives a secret the same name."""
+        tree = self.newest()
+        side = side or Side.of(self.private, self.machine, self.store, self._private_tree())
+        remote = Remote(tree, self.machine, self.store, side.layers(), side.place)
+        return self._facts(side, base or self.last_synced(), tree, remote)
+
+    def _facts(self, side: Side, base: State, tree: Tree, remote: Remote) -> dict[str, Any]:
+        trees = (tree, replace(self, private=not self.private).newest())
+        theirs = replace(side, private=not side.private, full=False)
+        return {
+            "base": base,
+            "theirs": theirs.mine if self.store.connections.get("private") else lambda _: False,
+            "other": Other(base=self._their_state(), names=_names_in(*trees), remote=remote.state),
+        }
 
     def _json(self, file: Path) -> dict:
         try:
@@ -276,11 +294,8 @@ class Engine:
         side = side or Side.of(self.private, self.machine, self.store, self._private_tree())
         known = self.secrets.all()
         base = State() if source is not None and not setup else self.last_synced(setup=setup)
-        theirs = replace(side, private=not side.private, full=False)
         remote = Remote(tree, self.machine, self.store, side.layers(), side.place)
-        trees = (tree, replace(self, private=not self.private).newest())
-        names = {n for t in trees for c in t.values() for n in needed(c.decode("utf-8", "ignore"))}
-        other = Other(base=self._their_state(), names=names, remote=remote.state)
+        facts = self._facts(side, base, tree, remote)
         report = analyze(
             self.machine,
             self.store,
@@ -290,9 +305,7 @@ class Engine:
             which=self.machine.which,
             mine=side.mine,
             portable=not self.private,
-            base=base,
-            theirs=theirs.mine if self.store.connections.get("private") else lambda item: False,
-            other=other,
+            **facts,
         )
         # The live value wins over the stored one.
         known |= {s.name: s.value for s in report.secrets}
@@ -306,7 +319,7 @@ class Engine:
             known_flags=remote.state,
             side=side,
         )
-        keep_names(local.state, base, known, other.base)
+        keep_names(local.state, base, known, facts["other"].base)
         links_from_copies(self.machine, local, self._json(self.copies_file), base)
         for tool in local.missing:
             if keep == "local":  # a pull brings everything back
@@ -1446,7 +1459,7 @@ class Engine:
             if not changed and all(view.remote.tree.get(n) == c for n, c in extras.items()):
                 self.say("Nothing to push.")
                 if not dry_run:
-                    self._keep_values(view)
+                    self._keep_values(view, view.remote.tree)
                 return result
             deleted = [u for u in changed if not any(True for _ in view.merged.state.under(u))]
             if dry_run:
@@ -1480,10 +1493,11 @@ class Engine:
 
         # A file that this push adds must not have the name of a file that stays.
         folds = self.machine.os in ("macos", "windows")
-        stays = spelling(view.remote.state.names() & view.merged.state.names())
+        both = view.remote.state.names() & view.merged.state.names()
+        stays = spelling(both)
         for unit in units(view.merged.outgoing):
             for file, _ in view.merged.state.under(unit) if folds and not unit[1] else ():
-                name = spelled(file, stays)
+                name = file if file in both else spelled(file, stays)
                 if name != file:
                     text = f"the repository has this name in upper or lower case: {name}"
                     hold(unit, text)
@@ -1577,7 +1591,7 @@ class Engine:
         # A deleted binding can change a key map, so the rules come after the update.
         tree |= extras | {RULES: self._rules_text()}
         self._last_check(old_tree, tree, view)
-        self._keep_values(view)
+        self._keep_values(view, tree)
         self.store.save()
         try:
             self.repository.publish(tree, f"Update {counted(len(changed), 'item')}")
@@ -1600,20 +1614,26 @@ class Engine:
         for unit in changed:
             self._mark_current(view.local.state, unit, view.values)
 
-    def _keep_values(self, view: View) -> None:
+    def _keep_values(self, view: View, tree: Tree) -> None:
+        """Store the values that the repositories need. Another machine can take the name of a
+        secret that did not leave this one. An earlier value stays, because it has no other
+        place."""
+        other = replace(self, private=not self.private).newest()
+        names = _names_in(tree, other) | set(view.report.earlier.values())
         for secret in view.report.secrets:
-            if self.secrets.get(secret.name) == secret.value:
+            stored = self.secrets.get(secret.name)
+            if stored == secret.value or (stored is None and secret.name not in names):
                 continue
             if not self.secrets.put(secret.name, secret.value, secret.purpose):
                 self.say(f"No keychain is available. {secret.name} is in a private file here.")
 
     def _note_moved(self, view: View, base: State, gone: Iterable[Address]) -> None:
         """Keep the text of the items that leave this repository, until the other one has it."""
-        moved = self._moved()
-        for unit in units(base.leaves()):
-            moved.take(State(), unit)
+        moved, there = self._moved(), replace(self, private=not self.private).last_synced()
         for area in gone:
             moved.take(view.base, area)
+        for unit in units([*base.leaves(), *there.leaves()]):
+            moved.take(State(), unit)
         if any(True for _ in moved.leaves()):
             write_private(self.moved_file, moved.dump())
         else:
@@ -1846,15 +1866,28 @@ def _twins(target: State, wanted: list[Address], skip: set[str], here: set[str])
     return [u for u in wanted if any(is_twin(file) for file, _ in target.under(u))]
 
 
+def _names_in(*trees: Tree) -> set[str]:
+    """Names of the secrets in the files of a repository, also for other machines."""
+    return {n for t in trees for c in t.values() for n in needed(c.decode("utf-8", "ignore"))}
+
+
 def _nearest_text(text: str, others: list[str]) -> str:
-    """The text with the most equal lines, or the one that looks like this text."""
-    lines = {line for line in text.splitlines() if line.strip()}
-    counts = [(len(lines.intersection(other.splitlines())), other) for other in others]
-    most, near = max(counts, default=(0, ""))
-    if most:
-        return near
-    short = [other for other in (text, *others) if len(other) < 5000]
-    return next(iter(get_close_matches(text, short[1:], 1)), "") if text in short else ""
+    """The text that shares half of its lines with this one. A text with one or two lines must
+    look like it."""
+
+    def lines(text: str) -> set[str]:
+        """The lines that say something. Many files have a line such as `---`."""
+        return {line for line in text.splitlines() if len(line.strip()) > 3 and " " in line}
+
+    mine, best = lines(text), (0.0, "")
+    for other in others:
+        theirs = {line for line in lines(other) if not needed(line)}
+        if mine and theirs:
+            best = max(best, (len(mine & theirs) / min(len(mine), len(theirs)), other))
+    if best[0] >= 0.5:
+        return best[1]
+    short = [other for other in others if len(lines(other)) < 3 and len(other) < 1000]
+    return next(iter(get_close_matches(text[:1000], short, 1)), "") if len(mine) < 3 else ""
 
 
 def _plain_now(old: Any, new: Any, key: tuple[str, ...]) -> set[str]:

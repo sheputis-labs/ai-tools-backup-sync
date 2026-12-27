@@ -97,7 +97,7 @@ Detection uses three sources: `gitleaks`, key names such as `token` and `authori
 
 The last synced state is a fourth source. It tells which places held a placeholder, so a short or plain value stays secret there. The tool compares each line of a text with the lines of the last sync, in the form that this machine has. An equal line gets its old form back. In a changed line, the tool replaces each known value of 4 characters or more, but only as a complete word. A shorter value stays plain in such a line, because it is part of too many other words. The plan of the push then names that place. The same rule applies to each text in a setting.
 
-A machine can have two repositories, so each engine also reads the last synced state of the other one. An item can move from one to the other. Then the first push notes its portable text in `moved.json`, and the push of the other repository removes this note.
+A machine can have two repositories, so each engine also reads the last synced state of the other one. An item can move from one to the other. If the other repository does not have the item yet, the push notes its portable text in `moved.json`. The note goes away when the other repository has the item.
 
 A new value keeps the name of its place, so this place does not change on the other machines. If the old value is still in use, the old value gets the next free name. Each other machine then asks once for the value with the new name.
 

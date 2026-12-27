@@ -116,7 +116,7 @@ def folded(path: str) -> str:
 
 def spelling(files: Iterable[str]) -> dict[str, str]:
     """How each file and each folder is written, by its folded name."""
-    places = (f.split("/")[:n] for f in files for n in range(1, f.count("/") + 2))
+    places = (f.split("/")[:n] for f in sorted(files) for n in range(1, f.count("/") + 2))
     return {folded(place): place for place in map("/".join, places)}
 
 

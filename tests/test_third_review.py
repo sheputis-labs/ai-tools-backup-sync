@@ -342,9 +342,11 @@ def test_the_names_of_secrets_in_a_list():
     assert same_names(["--new", "--one", b, {"n": 2, "v": b}], old, known)[1:3] == ["--one", a]
     assert same_names([c, c], [a, b], known) == [c, c]
     assert same_names({"k": f"-H {b}"}, {"k": f"-H {a}"}, known) == {"k": f"-H {a}"}
-    assert same_names({"k": f"-H {b}"}, {"k": f"-X {a}"}, known) == {"k": f"-H {b}"}
+    # Also after a change, a place keeps its own name.
+    assert same_names({"k": f"-H {b}"}, {"k": f"-X {a}"}, known) == {"k": f"-H {a}"}
     assert same_names({"k": "plain"}, {"k": a}, known) == {"k": "plain"}
-    for new, old in ((f"-H {a}", "-H *"), ("-H *", f"-H {a}"), (f"* {a}", f"{b} *")):
+    assert same_names(f"* {a}", f"{b} *", known) == f"* {b}"
+    for new, old in ((f"-H {a}", "-H *"), ("-H *", f"-H {a}")):
         assert same_names(new, old, known) == new
 
 

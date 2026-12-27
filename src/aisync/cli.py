@@ -397,7 +397,7 @@ def show_check(args: argparse.Namespace) -> int:
     machine = _machine()
     _ask_hosts(machine)
     store = Store.open(machine)
-    options = {"known": _secret_store(store).all(), "base": _engine().last_synced()}
+    options = {"known": _secret_store(store).all(), **_engine().facts()}
     if args.target:
         report = analyze(machine, store, (args.target,), **options)
     else:
@@ -446,8 +446,8 @@ def run_resolve(_: argparse.Namespace) -> int:
     print()
     engine = _engine()
     with engine.lock():
-        store, base = Store.open(machine), engine.last_synced()
-        report = resolve(machine, store, secrets=_secret_store(store), base=base)
+        store = engine.store = Store.open(machine)  # `facts` must see each new decision
+        report = resolve(machine, store, secrets=_secret_store(store), **engine.facts())
     _print_report(report)
     return 0
 
@@ -485,7 +485,7 @@ def _change_secrets(args: argparse.Namespace, engine: Engine) -> int:
         secretcli.change_password(store)
         return 0
     known = secrets.all()
-    report = analyze(machine, store, known=known, base=engine.last_synced())
+    report = analyze(machine, store, known=known, **engine.facts())
     values = known | {s.name: s.value for s in report.secrets}
     purposes = {s.name: s.purpose for s in report.secrets} | secrets.purposes
     fresh = args.action == "new-vault"

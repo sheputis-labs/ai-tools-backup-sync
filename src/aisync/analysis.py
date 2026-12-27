@@ -78,7 +78,7 @@ def analyze(
     report, names, found = Report(pattern=pattern, kinds=kinds), [], []
     needs: dict[str, list[Item]] = {}
     groups: list[tuple[Item, list[Piece]]] = []
-    other = other or Other()
+    other = replace(other, groups=[]) if other else Other()
     items = [i for group in collect(machine).values() for i in store.apply(group or [])]
     servers = {checks.server_id(i.key[1]): i for i in items if i.key[:1] == ("mcpServers",)}
     for item in items:

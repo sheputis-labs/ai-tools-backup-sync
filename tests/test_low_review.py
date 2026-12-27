@@ -2,16 +2,18 @@
 
 import json
 import os
+import time
 
 import pytest
 from test_extensions import choose
-from test_low_findings import NOTE, SETTINGS, STORED, TOKEN, add_file, token, with_token
+from test_low_findings import NOTE, SETTINGS, STORED, TOKEN, add_file, commands, token, with_token
 from test_second_review import silent, tree
 from test_sync import box, history, origin, pair  # noqa: F401
 
+from aisync import cli
 from aisync.model import SyncClass
 from aisync.repository import BehindError, Repository
-from aisync.secrets import plain_now, same_lines
+from aisync.secrets import plain_now, same_lines, same_names
 
 THEME = {"name": "n", "base": "dark", "overrides": {"a": "red", "b": "blue"}}
 SHORT = "zq7xk"
@@ -276,3 +278,155 @@ def test_a_second_name_from_linux_stays(pair, origin):  # noqa: F811
     silent(two)
     result = two.push(yes=True)
     assert result.left and tree(origin) == before
+
+
+# Findings of the review of the fixes.
+
+
+def servers(machine, **values) -> None:
+    data = {name: {"command": "x", **value} for name, value in values.items()}
+    machine.write(".claude.json", {"mcpServers": data})
+    for name in values:
+        choose(machine, f"claude/.claude.json > mcpServers > {name}", SyncClass.SYNC)
+
+
+def test_a_short_value_of_a_setting_stays_a_word_in_a_text(pair, origin):  # noqa: F811
+    one, _ = pair
+    servers(one, llm={"env": {"PASSWORD": "admin1"}})
+    one.push()
+    text = "Log in as admin1 for drafts.\n"
+    one.write(".claude/CLAUDE.md", text)
+    servers(one, llm={"env": {"PASSWORD": "admin1"}}, db={"args": ["--user", "admin1"]})
+    one.push()
+    files = tree(origin)
+    assert files["base/claude/CLAUDE.md"].decode() == text
+    data = json.loads(files["base/claude/.claude.json"])["mcpServers"]
+    assert data["db"]["args"] == ["--user", "admin1"]
+    assert data["llm"]["env"]["PASSWORD"] == token("LLM_PASSWORD")
+
+
+@pytest.mark.parametrize("word", ["admin", "admin1"])
+def test_a_user_name_that_was_the_password_too(pair, origin, word):  # noqa: F811
+    one, _ = pair
+    user = {"args": ["--user", word], "env": {"USER_NAME": word}}
+    servers(one, db=user | {"env": {"PASSWORD": word}}, ws={"args": ["--user", word]})
+    one.push()
+    before = tree(origin)["base/claude/.claude.json"]
+    servers(one, db=user | {"env": {"PASSWORD": "long-tok-7"}}, ws={"args": ["--user", word]})
+    one.push()
+    assert tree(origin)["base/claude/.claude.json"] == before
+    assert one.engine().secrets.get("DB_PASSWORD") == "long-tok-7"
+
+
+def test_a_password_that_looks_like_a_variable():
+    old = f"Use {token('A')} here."
+    for new in ("pa$word99x", "%word99x%b", "$word99x", "$1abc", "${not a name}"):
+        assert plain_now(old, f"Use {new} here.") == {"A"}, new
+    for new in ("Use here:\n  hunter-two-x", "Use:\nhunter-two-x\nhere"):
+        assert plain_now(old, new) == {"A"}, new
+    for new in ("${DB_TOKEN}", "$DB_TOKEN", "%DB_TOKEN%", "$env:DB_TOKEN"):
+        assert plain_now(old, f"Use {new} here.") == set(), new
+
+
+def test_the_backup_has_the_names_of_the_next_push(pair, origin, monkeypatch):  # noqa: F811
+    one, two = pair
+    with_token(one)
+    one.write(NOTE, f"Use {TOKEN} here.\n")
+    one.push()
+    two.answers = {"hidden": "long-tok-2"}
+    two.pull()
+    one.settings(env={"DB_TOKEN": "long-tok-3"})
+    choose(one, "claude/settings.json > env > DB_TOKEN", SyncClass.SYNC)
+    one.push()  # the repository has DB_TOKEN_2 now
+    two.answers = {"hidden": ""}
+    two.pull()
+    with_value(two, "long-tok-4")
+    commands(monkeypatch, two)
+    found = {}
+    monkeypatch.setattr(cli.secretcli, "require_terminal", lambda: None)
+    monkeypatch.setattr(
+        cli.secretcli, "backup", lambda store, values, *_, **__: found.update(values) or True
+    )
+    assert cli.main(["secrets", "backup"]) == 0
+    assert found["DB_TOKEN"] == "long-tok-4" and found["DB_TOKEN_3"] == "long-tok-2"
+    assert "DB_TOKEN_2" not in found
+
+
+def test_a_new_file_beside_a_deleted_one(short, origin):  # noqa: F811
+    _, two = short
+    head = "---\nname: {}\ndescription: Writes {}\ntools: Read\n---\n"
+    two.write(".claude/agents/deploy.md", head.format("deploy", "logs") + f"Use {SHORT} here.\n")
+    two.push()
+    (two.home / ".claude/agents/deploy.md").unlink()
+    two.write(".claude/agents/poet.md", head.format("poet", "poems") + "Write in rhymes.\n")
+    silent(two)
+    assert not any("/agents/" in file for file, _ in two.push(yes=True).left)
+    names = {n for n in tree(origin) if "/agents/" in n}
+    assert names == {"base/claude/agents/poet.md"}
+
+
+def test_a_changed_theme_beside_a_second_name(pair, origin):  # noqa: F811
+    one, two = pair
+    one.write(".claude/themes/Nord.json", THEME)
+    one.push()
+    add_file(origin, "base/claude/themes/nord.json", json.dumps(THEME | {"name": "linux"}))
+    two.pull()
+    two.write(".claude/themes/Nord.json", THEME | {"base": "light"})
+    assert two.push().left == {}
+    files = {n: json.loads(c) for n, c in tree(origin).items() if "/themes/" in n}
+    assert files["base/claude/themes/Nord.json"]["base"] == "light"
+    assert files["base/claude/themes/nord.json"]["name"] == "linux"
+
+
+def test_a_changed_line_with_one_of_two_equal_long_values(pair, origin):  # noqa: F811
+    one, two = pair
+    servers(one, db={"env": {"TOKEN": TOKEN}}, web={"env": {"TOKEN": "long-tok-2"}})
+    one.write(NOTE, f"db {TOKEN}\nweb long-tok-2\n")
+    one.push()
+    two.answers = {"hidden": "same-for-all"}
+    two.pull()
+    two.write(NOTE, "db same-for-all now\nweb same-for-all now\n")
+    two.push()
+    text = tree(origin)[STORED].decode()
+    assert text == f"db {token('DB_TOKEN')} now\nweb {token('WEB_TOKEN')} now\n"
+
+
+def test_a_held_secret_does_not_take_a_name(pair, origin):  # noqa: F811
+    one, two = pair
+    with_token(two)
+    two.write(".claude/CLAUDE.md", "changed\n")
+    silent(two)
+    assert two.push(yes=True).left  # a new secret waits for a decision
+    assert two.engine().secrets.all() == {}
+    one.pull()
+    one.settings(env={"DB_TOKEN": "long-tok-3"})
+    choose(one, "claude/settings.json > env > DB_TOKEN", SyncClass.SYNC)
+    one.push()
+    two.interactive, two.answers = True, {"hidden": "typed-it"}
+    two.pull()
+    assert two.json(".claude/settings.json")["env"]["DB_TOKEN"] == "typed-it"
+
+
+def test_a_number_that_is_a_limit_or_a_time(pair):  # noqa: F811
+    one, _ = pair
+    one.settings(maxTokens=83625190)
+    numbers = {"last_access_token": 1766850000, "max_password": 12345678, "bypass": 300}
+    one.write(".claude/skills/a/x.json", numbers)
+    assert one.push().left == {}
+
+
+def test_the_checks_of_many_lines_are_fast():
+    names = [f"N{n}" for n in range(60)]
+    old = [f"the line {n} of a long text" for n in range(1500)]
+    for n, name in enumerate(names):
+        old[n * 20] = f"use {token(name)} in line {n}"
+    new = [f"{line}, changed" if "$" not in line else f"use word-{line[-2:]}" for line in old]
+    start = time.monotonic()
+    assert plain_now("\n".join(old), "\n".join(new)) == set(names)
+    known = {f"S{n}_TOKEN": f"value-{n}" for n in range(400)}
+    table = {
+        f"s{n}": {"env": {"TOKEN": token(f"S{n}_TOKEN")}, "args": ["a", "b"]} for n in range(400)
+    }
+    changed = {name: value | {"args": ["b", "c"]} for name, value in table.items()}
+    assert same_names(changed, table, known) == changed
+    assert time.monotonic() - start < 8
