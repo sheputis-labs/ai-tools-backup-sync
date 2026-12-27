@@ -1,0 +1,15 @@
+# Secrets and local data
+.env
+*.age
+*.aisync.zip
+
+# Python build output and caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.DS_Store

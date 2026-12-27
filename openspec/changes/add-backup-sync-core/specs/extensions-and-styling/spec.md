@@ -1,0 +1,66 @@
+## ADDED Requirements
+
+### Requirement: Complete skills
+The system SHALL sync each user-made skill as a complete folder, with scripts, references, and executable flags. It SHALL leave out skills that claude.ai supplies, skills that a plugin supplies, and deleted skills.
+
+#### Scenario: Skill with a script
+- **WHEN** a skill holds `SKILL.md` and a script
+- **THEN** the target has both files and the script can run
+
+#### Scenario: Name clash
+- **WHEN** the target has a different skill with the same name
+- **THEN** the system reports a conflict and keeps the local skill
+
+### Requirement: Skill requirements
+The system SHALL report the programs and MCP servers that a skill needs and the target does not have, as far as its scripts and front matter name them.
+
+#### Scenario: Missing program
+- **WHEN** a script in a skill calls `ffmpeg` and the target does not have it
+- **THEN** the report names the skill and the program
+
+### Requirement: Plugins from a public marketplace
+The system SHALL sync the marketplace source, the plugin name, and the enabled or disabled state. The target SHALL install the plugin from its source. The system MUST NOT copy the plugin cache.
+
+#### Scenario: Disabled plugin
+- **WHEN** a plugin is installed but disabled on the source machine
+- **THEN** it is disabled on the target
+
+#### Scenario: Plugin for one operating system
+- **WHEN** a plugin needs a program that does not exist on the target
+- **THEN** the system warns and offers a rule for the operating system
+
+### Requirement: Plugin configuration
+The system SHALL sync plugin options that are not secret. It SHALL use the secret rules for sensitive options.
+
+#### Scenario: Sensitive option
+- **WHEN** a plugin has an API key as an option
+- **THEN** the target asks for the value
+
+### Requirement: Self-made plugins and mods
+The system SHALL find plugins and mods that exist only on this machine and SHALL offer to sync their source files. It MUST NOT include build output, dependencies, or test caches.
+
+#### Scenario: Local Claude Code mod
+- **WHEN** a mod exists in `~/.claude/dev-mods` and in no marketplace
+- **THEN** the inventory lists it as self-made, and a sync makes it installable on the target
+
+#### Scenario: Local marketplace path
+- **WHEN** a marketplace source is a folder on the source machine
+- **THEN** the system offers to include the folder, and does not write the old path on the target
+
+### Requirement: Styling
+The system SHALL sync Claude Code themes, output styles, and the status line. It SHALL sync Herdr themes, changed layouts, icons, sounds, and font and color settings. It SHALL include each file that a styling item names.
+
+#### Scenario: Theme and layout
+- **WHEN** the user has a custom Herdr theme and a layout that uses it
+- **THEN** the target has both files and shows the layout
+
+#### Scenario: Custom sound
+- **WHEN** a Herdr setting names a sound file outside the Herdr folder
+- **THEN** the system includes the file and changes the path for the target
+
+### Requirement: Missing fonts
+The system SHALL report a font that a styling item names and the target does not have. It MUST NOT copy font files.
+
+#### Scenario: Font not installed
+- **WHEN** a layout names a font that the target does not have
+- **THEN** the report names the font, and the layout still syncs

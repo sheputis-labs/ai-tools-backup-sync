@@ -1,0 +1,40 @@
+## ADDED Requirements
+
+### Requirement: Commands in Claude Code
+The plugin SHALL offer skills for status, check, push, and pull. Each skill SHALL call the CLI and MUST NOT read or write configuration in another way.
+
+#### Scenario: Status from a session
+- **WHEN** the user starts the status skill
+- **THEN** Claude shows the result of `aisync status --json` in plain words
+
+### Requirement: Notice at session start
+The plugin SHALL print one line at session start if the repository has changes to pull or if local changes are not backed up. Otherwise it SHALL print nothing. It MUST NOT change a file or wait for the network.
+
+#### Scenario: Remote changes
+- **WHEN** the last fetch found 3 changed items
+- **THEN** the session shows one line with the number and the command
+
+#### Scenario: No connection
+- **WHEN** the machine is offline
+- **THEN** the session starts without a delay and without an error
+
+### Requirement: No approval by Claude
+The plugin MUST NOT approve executable content, conflicts, or `block` findings for the user. It SHALL tell the user to run these steps in a terminal.
+
+#### Scenario: Pull with a new hook
+- **WHEN** a pull from the plugin brings a new hook
+- **THEN** the hook is skipped, and Claude shows the command that the user runs in a terminal
+
+### Requirement: No secrets in a session
+The plugin MUST NOT ask for a secret or for the Master Password. CLI output for the plugin MUST NOT contain a secret value.
+
+#### Scenario: Missing secret
+- **WHEN** a pull from the plugin needs a secret value
+- **THEN** Claude names the secret and tells the user to run `aisync secrets fill` in a separate terminal
+
+### Requirement: Missing CLI
+If the CLI is not installed, the plugin SHALL show the install command and MUST NOT cause an error at session start.
+
+#### Scenario: Plugin without the CLI
+- **WHEN** the plugin is active and `aisync` is not on the path
+- **THEN** the status skill shows the install command

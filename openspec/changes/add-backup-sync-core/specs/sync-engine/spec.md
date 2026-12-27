@@ -1,0 +1,83 @@
+## ADDED Requirements
+
+### Requirement: Status
+The system SHALL show local changes, remote changes, conflicts, undecided items, and open findings for each tool. Status MUST NOT change a live file.
+
+#### Scenario: Both sides changed
+- **WHEN** one item changed locally and another item changed in the repository
+- **THEN** status lists the first as ready to push and the second as ready to pull
+
+### Requirement: Plan before a write
+A push and a pull SHALL show the planned changes and ask for confirmation. `--dry-run` SHALL stop after the plan. `--yes` SHALL accept the plan, but not `block` findings, conflicts, or executable content.
+
+#### Scenario: Dry run
+- **WHEN** the user runs `aisync pull --dry-run`
+- **THEN** the system shows the plan and changes no live file
+
+### Requirement: Three-way merge
+The system SHALL compare local, remote, and the last synced version. It SHALL merge JSON and TOML by key, permission lists as sets, and text by line.
+
+#### Scenario: Different keys
+- **WHEN** one machine changed `model` and another changed `tui`
+- **THEN** the pull keeps both changes with no question
+
+### Requirement: Conflicts
+The system MUST NOT write conflict markers to a live file. A conflicting item SHALL stay unchanged until the user picks local, remote, or an edited result. Other items SHALL continue.
+
+#### Scenario: Same key changed twice
+- **WHEN** two machines set `model` to different values
+- **THEN** the pull reports a conflict, keeps the local value, and applies the other items
+
+### Requirement: First sync with local content
+If no last synced version exists and the machine has its own configuration, the system SHALL show each difference and ask. It MUST NOT overwrite local content without an answer.
+
+#### Scenario: Second machine with its own CLAUDE.md
+- **WHEN** the first pull finds a different local `CLAUDE.md`
+- **THEN** the system offers local, remote, or a merged result
+
+### Requirement: Deletions
+The system SHALL spread a deletion only if the last synced version holds the item. If a push deletes more than 5 items, or if the whole folder of a tool is missing, the system SHALL stop and ask.
+
+#### Scenario: Missing folder
+- **WHEN** `~/.claude` does not exist and the user runs a push
+- **THEN** the system does not delete the items in the repository, and it proposes a pull
+
+### Requirement: Approval for executable content
+A pull or restore SHALL show each new or changed executable item and SHALL ask for approval before it writes the item. Executable items SHALL include hooks, status line commands, MCP server commands, command helpers, plugin sources, Herdr mods and commands, scripts in skills, and changes to permission rules.
+
+#### Scenario: Changed hook
+- **WHEN** a pull brings a hook with a new command
+- **THEN** the system shows the difference and writes it only after approval
+
+#### Scenario: Approved before
+- **WHEN** the hash of the item matches an approved hash on this machine
+- **THEN** the system does not ask again
+
+#### Scenario: No terminal
+- **WHEN** a pull with `--yes` runs without a terminal and brings a new hook
+- **THEN** the system skips the hook and reports it
+
+### Requirement: Snapshot and undo
+The system SHALL take a snapshot of each live file before it changes the file. It SHALL keep the last 20 snapshots, with access for the user only. `aisync undo` SHALL restore the state before the last write.
+
+#### Scenario: Undo a pull
+- **WHEN** the user runs `aisync undo` after a pull
+- **THEN** each changed file has its old content, and files that the pull created are gone
+
+### Requirement: Safe writes
+The system SHALL write each file in one atomic step and keep its permissions. It SHALL allow one run at a time. If a live file changed after the system read it, the system MUST NOT overwrite it.
+
+#### Scenario: Tool writes during a pull
+- **WHEN** Claude Code changes `settings.json` between the read and the write
+- **THEN** the system leaves the file unchanged and asks the user to run the pull again
+
+#### Scenario: Partial file ownership
+- **WHEN** a pull updates `mcpServers` in `~/.claude.json`
+- **THEN** all other keys in the file keep their values
+
+### Requirement: Remote changed during a push
+If the repository has newer commits, the push SHALL stop and propose a pull. The system MUST NOT force a push.
+
+#### Scenario: Push from an old state
+- **WHEN** another machine pushed after the last pull
+- **THEN** the push stops and the repository stays unchanged

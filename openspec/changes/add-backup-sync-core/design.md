@@ -1,0 +1,274 @@
+## Context
+
+`docs/config-inventory.md` lists what each tool stores and what was found on the first machine. `docs/options-analysis.md` compares the storage, engine, and language options. This design records the decisions.
+
+Five facts shape the design:
+
+- Tools mix configuration with state in one file. `~/.claude.json` holds personal MCP servers next to account data and more than 100 cache keys. A file-level copy is not safe.
+- Tools write to their own configuration files while they run. A symlink or a git checkout in place breaks, or fills with noise.
+- Some files belong to another program. Herdr writes its own hook script and its own hook entry in `settings.json`. A copy of that entry holds the wrong path and an old version.
+- An untouched Herdr app `keys.json` gets new default shortcuts on upgrade. An edited file does not. A copy of an untouched file stops these upgrades on the target.
+- A pulled hook, status line, MCP server, or mod is code that runs on the target machine.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- A new machine reaches a working setup with one command and a list of the remaining manual steps.
+- A change on one machine reaches the others without breakage, and the user sees every risk before a write.
+- Each portability decision is made once and stored.
+- Each write can be undone.
+
+**Non-Goals:**
+
+- A general dotfiles manager. Shell files, terminal files, and git files stay out of scope.
+- Translation of configuration between tools, for example from Claude Code hooks to Codex hooks.
+- Use by several people on one repository.
+
+## Decisions
+
+### 1. Copy and render, with a portable form in the repository
+
+The repository holds a portable form of each item. `capture` turns a live file into the portable form. `render` turns the portable form into a live file for one machine. Live files stay normal files.
+
+A push runs capture, then renders the result for the same machine. The rendered result must have the same meaning as the live file: the same bytes for text files, and the same parsed data for JSON and TOML files. If it does not, the push stops for that item. This check catches a wrong substitution before it spreads.
+
+Alternatives: symlinks into a repository, or `~/.claude` as a git repository. Rejected, because neither can change content for each machine, and both put state files next to a `git add`.
+
+### 2. A sync class for each item, at key level
+
+| Class | Meaning |
+|---|---|
+| `sync` | Goes to the repository and to every machine |
+| `machine` | Stays on the machine. With the private repository, it is backed up and returns only to the same machine |
+| `account` | Belongs to an account, an employer, or a client. Stays on the machine unless the user opts in |
+| `ask` | Is unknown. The user picks a class once |
+| `reinstall` | Is recorded as a name and version. The owner program installs it again |
+| `never` | Is never read into the repository |
+
+Each adapter is a data file with paths, classes, and key-level rules, plus a small Python module for special cases. `settings.json` syncs all keys except listed ones. `~/.claude.json` works the other way: only `mcpServers` and a short list of preference keys leave the file. An unknown file or key gets the class `ask`, so a new tool version cannot leak a new cache or credential.
+
+### 3. Path variables
+
+Built-in variables are `home`, `claude_home`, `herdr_home`, and `herdr_app_home`. The user adds others, for example `projects`. The text form is `${aisync:projects}`. The prefix prevents a clash with shell variables and template syntax. Capture replaces the longest matching path first. It resolves symlinks for the match, because `~/Projects` and `~/Documents/Projects` can be the same folder.
+
+Render uses forward slashes on Windows, because Git Bash and the Claude Code status line accept them. A rule can select backslashes for one item.
+
+Each path finding has one of these resolutions:
+
+- `variable`: use a path variable. This is the default for a path below a known folder.
+- `machine`: keep one value for each machine.
+- `literal`: accept the path as it is, for example in an example inside a skill.
+- `omit`: leave the key out on other machines.
+
+### 4. Layers for differences
+
+The order is base, operating system, role, machine. A later layer wins. JSON and TOML files merge by key. Text files use a full replacement in a layer. Roles are names that the user picks, for example `personal` and `work`. A role also limits what a machine receives.
+
+When the user changes a value that comes from a layer, the push writes the change to that layer. A new key goes to the base layer.
+
+### 5. Key bindings
+
+The analysis reads each binding into a common form: modifiers, key, context, and action. Then it applies the rules of the target:
+
+- The target has no Cmd key, or the terminal does not report it.
+- The key is reserved by the tool or by the operating system.
+- The key takes a control letter that terminal programs need.
+- The key uses Ctrl+Alt, which is AltGr on many Windows keyboards.
+- Two bindings become the same key after a modifier change.
+
+A plain change from Cmd to Ctrl is not safe. On the first machine, the default Herdr app keys give 10 direct collisions, for example `cmd-1` with `ctrl-1` and `cmd-v` with `ctrl-v`. It also takes `ctrl-d` and `ctrl-w` from the shell. So the tool proposes a key map, and the user confirms it. Without a confirmed map, a binding goes only to machines with the same operating system.
+
+For Herdr app keys, only the differences from the defaults sync. The tool stores a default file for each operating system and app version, captured by the user from a clean `HERDR_APP_HOME`. If no default file is available, the whole file syncs only between machines with the same operating system.
+
+### 6. Findings
+
+Each finding has a rule ID, a severity, a location, and a proposed resolution.
+
+- `block`: the operation does not write this item. Examples: a secret, invalid JSON, an unresolved key collision.
+- `warn`: the operation continues after the user agrees. Examples: a program that is missing on the target, an unknown path in prose.
+- `info`: no action is needed.
+
+A push checks against macOS, Linux, and Windows each time, and against each known machine profile. A pull checks again against the real machine. `aisync check --target windows` checks one target. In a run without a terminal, `warn` counts as `block` for that item, unless a stored rule accepts it.
+
+### 7. Secrets, prompts, and the vault
+
+Detection uses three sources: `gitleaks`, key names such as `token` and `authorization`, and MCP `env` and `headers` values. A detected secret becomes `${aisync:secret:NAME}`. The live value goes to the operating system keychain through `keyring`, or to a file with mode 0600 when no keychain exists. On native Windows, the fallback uses a file with an access list for the user only.
+
+A restore or pull finds each placeholder without a local value. It then uses this order:
+
+1. The keychain of this machine.
+2. The vault, if one exists. The tool asks for the Master Password once.
+3. A prompt for each value that is still missing. The prompt shows the name, the purpose, and the items that need it. The user can enter the value or skip it.
+
+An item with a skipped secret is not written, because an empty value fails in ways that are hard to trace. The final report lists it, and `aisync secrets fill` completes it later.
+
+The vault is one file, `vault/secrets.age` in the private repository, in the standard age format with a passphrase. The user opts in. age derives the key with scrypt and encrypts with ChaCha20-Poly1305. The standard format matters: the user can open the vault with the public `age` program if `aisync` no longer works. The tool does no cryptography of its own.
+
+Rules for the Master Password:
+
+- The tool accepts it only from a hidden terminal prompt. It rejects a command argument and an environment variable, because both can end up in logs and transcripts.
+- Claude never handles it. The plugin tells the user to run the command in a separate terminal.
+- The minimum is 16 characters. The tool offers a generated passphrase of 6 words.
+- Nobody can recover it. A user who forgets it creates a new vault from a machine that still has the values.
+- A password change does not protect old vault copies in the git history. After a suspected leak, the user must replace the secrets themselves.
+
+Sign-in tokens never enter the vault. Claude Code and Codex renew them, so an old copy fails or signs out the other machine. The user signs in again on each machine.
+
+### 8. Three-way merge
+
+Each machine keeps the last synced version as the base, in `~/.local/state/aisync` (or `%LOCALAPPDATA%\aisync`). JSON and TOML merge by key. Known lists, for example permission rules, merge as sets. Other lists are one value. Text merges by line with `git merge-file`.
+
+A conflict never puts conflict markers in a live file. The live file stays as it is until the user picks local, remote, or an edited result. A pull with one conflict still applies the other items.
+
+On the first pull, no base exists. The tool shows each difference and asks. A deletion spreads only if the base has the item. If a push deletes more than 5 items or a whole tool folder is missing, the tool stops and asks.
+
+### 9. Safe writes
+
+A pull runs these steps: get a lock, fetch, render to a staging folder, check, show the plan, take a snapshot, write. Each file write is atomic. Before each write, the tool compares the live file with the version it read. If a running tool changed the file, the item stops and the user runs the pull again. The tool keeps the last 20 snapshots, and `aisync undo` restores one.
+
+After a pull, `herdr config check`, `herdr server reload-config`, and `herdr-app check <mod>` run when they apply.
+
+### 10. Approval for executable content
+
+A pull compares each executable item with the last approved hash on this machine. Executable items are hooks, the status line, MCP server commands, `apiKeyHelper` and similar commands, plugin sources, Herdr mods, Herdr custom commands, and scripts in skills. Changes to permission rules and to auto mode rules count too, because they widen what the agent can do. A new or changed item needs approval, with the difference shown. `--yes` does not cover it.
+
+### 11. Two repositories, one of them optional
+
+| Repository | Content | Created |
+|---|---|---|
+| `ai-tools-config` | Portable items with class `sync`, and the layers for operating system and role | At `init` |
+| `ai-tools-config-private` | Account items that the user opted in, machine values, machine profiles, and the vault | At the first opt-in |
+
+Both are private on GitHub. The split exists for the guest case. A clone puts every file and the full history on the disk of the client, even if the tool does not apply them. A separate repository keeps account data off that disk and allows read access to the portable part alone. Branches or folders in one repository do not give this protection.
+ 
+Setup pins the account and the repository ID. This matters, because a user can have a personal and a work account signed in. Before each push, the tool asks GitHub for the visibility. If the repository is not private, the push stops. If GitHub does not answer, the push stops too.
+
+`docs/options-analysis.md` explains why a gist is not in this change. In short, a secret gist is not private: anyone with the URL can read it.
+
+The owner of a configuration repository can be a user account or an organization. In an organization, other members can have read access to a private repository. So `init` shows who can read the repository, and asks for confirmation if the user is not the only one.
+
+The code repository, `sheputis-labs/ai-tools-backup-sync`, is public. A new machine can then install the tool with uv and no sign-in. It holds no personal configuration, and its tests use invented data only. CI scans each change for secrets.
+
+### 12. Reinstall instead of copy
+
+Claude Code installs enabled plugins from `enabledPlugins` and `extraKnownMarketplaces` in user settings when it starts. So the tool syncs these keys and never copies the plugin cache. It also records plugin versions, for information. For Herdr hooks, it records the integration names and proposes `herdr integration install claude`. Skills and plugins below a `synced` folder come from claude.ai and stay out.
+
+### 13. Python with uv
+
+Python 3.12 with uv. `tomlkit` keeps comments in TOML files, which matters for `config.toml` in Codex and Herdr. `pyrage` gives age encryption. uv installs Python itself, so a new machine needs only uv. Alternative: one Go binary. It starts faster, but it needs signing for macOS and Windows, and its TOML libraries are weaker at edits that keep comments.
+
+### 14. Plugin as a thin layer
+
+The CLI does all the work. The plugin adds skills for status, check, push, and pull, and one `SessionStart` hook. The hook compares local hashes and the last fetched state, starts a fetch in the background, and prints one line only if there is something to do. It never writes configuration. A new machine has no Claude Code plugin yet, so restore must work from the CLI alone.
+
+### 15. Account items stay local by default
+
+The class `account` covers these items:
+
+- Auto memories and agent memories.
+- Auto mode environment rules.
+- Telemetry targets, proxy values, and other endpoints in `env`.
+- MCP servers with a private host, or with a sign-in to a company service.
+- Plugins from a marketplace that is not public.
+- SSH machines, project entries, and organization IDs.
+- Skills and plugins that claude.ai supplies. They follow the account by themselves.
+
+Portable files can also hold account content in prose. For example, a skill can name a client. So the tool builds a list of markers from this machine: email addresses, GitHub account names, organization names in git remotes, host names, and terms that the user adds. A marker in a portable item is a `block` finding until the user removes it, accepts it, or moves the text to an account item. The list itself is sensitive, so it stays on the machine and never enters the portable repository.
+
+`status` lists the items that stay local, so the user knows that they have no backup. An opt-in is for one item and needs a role, for example `personal`.
+
+### 16. Setup and guest mode
+
+A new machine needs one command. `aisync setup <source>` takes a repository or an archive. It checks the machine, applies the portable set, installs plugins, and ends with a short list of manual steps.
+
+With `--guest`, these rules also apply:
+
+- The machine only pulls. Push and vault commands are off, and no account layer applies.
+- The source is the portable repository or an archive. The tool does not need a personal GitHub sign-in on the machine. An archive works with no GitHub access. For updates, a read-only deploy key for the portable repository is enough.
+- The local state holds no account name and no marker list.
+- Settings that the company manages win. The tool reads them, reports each clash, and never tries to go around them.
+- Existing files on the machine stay. The first-sync rules in decision 8 apply.
+
+`aisync remove` ends the use of a machine. It puts back the files from before the setup, removes the plugins, skills, and secrets that the tool added, and deletes the local state. It asks before it touches a file that changed after the setup.
+
+An export holds only the portable set by default, so an archive is safe to carry to a client.
+
+### 17. Skills, plugins, mods, and styling as units
+
+A skill is a folder, so it moves as a folder: instructions, scripts, references, and executable flags. The analysis checks its scripts, and also the programs and MCP servers that it names.
+
+A plugin from a public marketplace moves as a name and a source. A plugin or mod that exists only on the machine has no source to install from. The first machine has one in `~/.claude/dev-mods`. The tool copies the source files of these items, without build output, and flags them as executable content. It installs them on the target through a local marketplace folder that `aisync` manages.
+
+Styling means Claude Code themes, output styles, and status line, plus Herdr themes, layouts, icons, sounds, fonts, and colors. The tool does not copy font files, because of licenses. It reports a font that is missing on the target. A sound or an icon that a setting names moves with the setting.
+
+### 18. Native Windows from the first version
+
+- Paths compare without case. Drive letters and both slash types are valid input.
+- If the user cannot create symlinks, the tool writes copies and keeps the link in the portable form.
+- A locked file stops its item with a clear message.
+- Access lists replace file modes for private files.
+- Shell scripts keep LF line endings. The executable flag comes from the portable form.
+- A Bash status line works only with Git Bash. Without it, the tool proposes a PowerShell script in the Windows layer. It does not translate scripts by itself.
+- WSL and Windows on one computer count as two machines.
+
+## Commands
+
+```
+aisync init                 create or connect the repository, name this machine
+aisync setup <source>       set up a new machine, with --guest for a read-only machine
+aisync remove               remove everything that aisync added to this machine
+aisync status               show local, remote, and conflicting changes
+aisync check [--target X]   run the analysis only
+aisync resolve              decide each open finding and store the rule
+aisync push | pull          sync one way, with a plan before each write
+aisync diff [item]          show differences in portable form
+aisync undo [snapshot]      restore a snapshot
+aisync export | restore     write or read an archive file
+aisync secrets list | fill | backup | change-password
+aisync doctor               check programs, sign-in, and permissions
+```
+
+## Repository layout
+
+```
+ai-tools-config
+  aisync.toml               format version, rules, variables, role names
+  base/claude/...  base/herdr/...
+  extensions/...            source of self-made plugins and mods
+  layers/os/<os>/...  layers/role/<role>/...
+
+ai-tools-config-private     optional
+  account/...               opted-in account items, each with a role
+  layers/machine/<id>/...
+  machines/<id>.toml        operating system, roles, tool versions
+  vault/secrets.age
+```
+
+## Risks / Trade-offs
+
+- [A secret is not detected and reaches git history] → Three detection sources, a class of `ask` for unknown keys, a private repository, and a text on how to replace a secret. Detection is never complete.
+- [Personal data reaches a work machine, for example memories or auto mode rules] → These items have the class `account` and stay local by default. Markers catch account content in portable files. A marker list is never complete, so the user reviews the first push.
+- [The adapter falls behind a new tool version] → Unknown keys do not sync, and `status` lists them. The machine profile records tool versions, and an older target gets a warning.
+- [Someone gets the repository and attacks the vault offline] → scrypt, a 16-character minimum, and a generated passphrase option.
+- [Someone who can write to the repository runs code on every machine] → Approval for executable content, and a pinned repository ID.
+- [Claude Code rewrites `settings.json` during a pull] → The compare step before each write.
+- [Client data flows from a workstation to the personal repository] → Guest mode has no push.
+- [A company forbids personal tools or personal configuration] → The tool states this at guest setup. The user must follow the company rules.
+- [`machine` and `account` items have no backup by default] → `status` lists them, and the private repository is one step away.
+- [The approval step becomes a habit] → Approval appears only for a changed hash.
+
+## Migration Plan
+
+The first run on the first machine only reads: `init`, `check`, `resolve`. The first push creates the repository. A second machine starts with `pull` and a snapshot. To go back, run `aisync undo` and delete the repository. No tool depends on `aisync` at run time.
+
+## Resolved Questions
+
+- Platforms: macOS, Windows, and Linux, so native Windows is in this change.
+- Account items, memories included: not synced by default.
+- The code repository is public. Both configuration repositories are private.
+
+## Open Questions
+
+1. Can a clean `HERDR_APP_HOME` produce the default keys without a signed-in window? A test in task 5.4 answers this.
+2. Where do Herdr and the Herdr app keep their files on Windows? Task 2.5 answers this.
