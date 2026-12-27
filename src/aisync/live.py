@@ -25,7 +25,14 @@ from .model import Item, SyncClass
 from .policy import folded, refusal
 from .portable import RoundTripError, same
 from .private import restrict
-from .secrets import MissingSecrets, Placeholders, capture_item, capture_piece, same_names
+from .secrets import (
+    MissingSecrets,
+    Placeholders,
+    capture_item,
+    capture_piece,
+    same_lines,
+    same_names,
+)
 from .shipped import Shipped, apply_difference
 from .sides import IN_PRIVATE, Side
 from .snapshots import Snapshot
@@ -155,7 +162,7 @@ def capture(
 
 
 def keep_names(state: State, base: State, known: Mapping[str, str]) -> None:
-    """A place that did not change keeps the names of its secrets from the last sync."""
+    """A place that did not change keeps its secrets from the last sync."""
     for file, data in state.data.items():
         if file in base.data:
             state.data[file] = same_names(data, base.data[file], known)
@@ -163,7 +170,7 @@ def keep_names(state: State, base: State, known: Mapping[str, str]) -> None:
         old = base.files.get(file)
         texts = (blob.text, old.text) if old and blob != old else (None, None)
         if None not in texts:
-            state.files[file] = replace(blob, content=same_names(*texts, known).encode())
+            state.files[file] = replace(blob, content=same_lines(*texts, known).encode())
 
 
 def _for_us(choice: Any, machine: Machine, store: Store) -> bool:
