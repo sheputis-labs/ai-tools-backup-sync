@@ -35,7 +35,7 @@ _NAME = re.compile(
     re.I,
 )
 # These names can also mean a key of the keyboard, or a table. So the value counts too.
-_MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I)
+_MAYBE = re.compile(r"encryption|signing|(?:(?:^|[_-])(?:pass|key|salt|pin)$)", re.I)
 # In a table of environment variables, and in the options of a plugin, the name decides, also
 # for a value that is made of plain words, for example `correct-horse`.
 _ENV_NAME = re.compile(
@@ -82,7 +82,7 @@ _COUNT = re.compile(
     re.I,
 )
 _LIMIT = re.compile(r"(?:max|min)[_-]", re.I)
-_RANDOM = re.compile(r"(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{12,}", re.I)
+_RANDOM = re.compile(r"(?<![a-z\d])(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{12,}", re.I)
 _CHORD = re.compile(
     r"(?:(?:ctrl|control|alt|opt|option|cmd|command|super|meta|shift|hyper|prefix|leader|win|mod"
     r"|<\w+>)[ +-])+\S{1,12}",
@@ -106,7 +106,7 @@ _ARGUMENT = re.compile(
     r"(?P<quote>[\"']?)(?P<value>[^\s\"']+)(?P=quote)",
     re.I,
 )
-_FLAG = re.compile(r"--?[\w-]*(?:token|secret|password|passwd|api-?key|apikey)[\w-]*", re.I)
+_FLAG = re.compile(r"--?(?=[\w-]*(?:token|secret|password|passwd|api-?key))[\w-]+", re.I)
 _URL_USER = re.compile(r"\b[a-z][\w+.-]*://[^/\s:@\"']*:(?P<value>[^/\s@\"']+)@", re.I)
 _URL_QUERY = re.compile(
     r"[?&][\w-]*(?:token|secret|password|key|sig(?:nature)?)=(?P<value>[^&\s\"'#]+)", re.I
@@ -650,6 +650,10 @@ def _word(value: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![^\W_]){re.escape(value)}(?![^\W_])")
 
 
+def _one_word(line: str) -> bool:
+    return sum(bool(re.search(r"\w", part)) for part in line.split()) == 1
+
+
 def _renamed(names: Mapping[str, str], token: re.Match[str]) -> str:
     return f"{PREFIX}secret:{names[token[1]]}}}"
 
@@ -716,7 +720,7 @@ def plain_now(old: str, new: str) -> set[str]:
                 continue
             # The text can be in the next line now. Another new line says nothing.
             open_ = emptied[line].rstrip().endswith((":", "="))
-            words = [n for n in now if open_ or len(re.findall(r"\S*\w\S*", n)) == 1]
+            words = [n for n in now if open_ or _one_word(n)]
             result |= _lost(line, words, line if few else "\n".join(theirs[i:j]), few)
         rest = "\n".join(line for line in before if line not in emptied)
         result |= _lost(rest, now, rest if few else "\n".join(theirs[i:j]), few)

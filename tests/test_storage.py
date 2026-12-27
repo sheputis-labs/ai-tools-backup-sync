@@ -610,6 +610,14 @@ def test_changed_archives_stop(alone, tmp_path):
     assert not (new.home / ".claude").exists()
 
 
+def test_an_archive_with_an_unknown_method_names_the_problem(alone):
+    archive = bytearray(alone.side().export())
+    for mark, place in ((b"PK\x03\x04", 8), (b"PK\x01\x02", 10)):
+        archive[archive.index(mark) + place] = 99  # the number of the method in the header
+    with pytest.raises(ArchiveError, match="a method that aisync does not know"):
+        unpack(bytes(archive))
+
+
 def test_cli_export_does_not_replace_a_file(alone, monkeypatch, tmp_path, capsys):
     from aisync.machine import Machine
 

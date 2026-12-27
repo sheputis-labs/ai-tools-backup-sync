@@ -16,7 +16,9 @@ SHORTEST = 3
 PUBLIC_OWNERS = {"anthropics", "openai", "github", "microsoft", "google", "apple", "homebrew"}
 # These words are in each repository of aisync, so they cannot be markers.
 OWN_WORDS = {"localhost", "aisync", "base", "claude", "herdr", "layers", "settings", "json"}
-_REMOTE = re.compile(r"^\s*url\s*=\s*(?:\w+://)?(?:[^@/\s]+@)?([^:/\s]+)[:/]+([^/\s]+)/", re.M)
+_REMOTE = re.compile(
+    r"^[ \t]*url[ \t]*=[ \t]*(?:\w+://)?(?:[^@/\s]+@)?([^:/\s]+)[:/]+([^/\s]+)/", re.M
+)
 _EMAIL = re.compile(r"^\s*email\s*=\s*\"?([^\s\"]+@[^\s\"]+)", re.M)
 _GH_USER = re.compile(r"^        ([A-Za-z0-9][\w-]*):\s*$|^    user:\s*(\S+)", re.M)
 

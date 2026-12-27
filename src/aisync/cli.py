@@ -3,7 +3,7 @@
 import argparse
 import json
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import replace
 from functools import partial
@@ -187,10 +187,10 @@ def show_status(args: argparse.Namespace) -> int:
     if args.json:
         parts = [engine.summary() for engine in _engines()]
         print(json.dumps({"version": 1, "repositories": parts}, indent=2, ensure_ascii=False))
-        return 0
-    for engine in _engines():
-        _title(engine)
-        engine.status()
+    else:
+        for engine in _engines():
+            _title(engine)
+            engine.status()
     return 0
 
 
@@ -382,7 +382,12 @@ def show_inventory(args: argparse.Namespace) -> int:
     if args.json:
         data = {n: None if i is None else [x.to_dict() for x in i] for n, i in shown.items()}
         print(json.dumps(data, indent=2))
-        return 0
+    else:
+        _print_inventory(shown)
+    return 0
+
+
+def _print_inventory(shown: Mapping[str, list[Item] | None]) -> None:
     for name, items in shown.items():
         title = TOOLS[name][0]
         if items is None:
@@ -396,7 +401,6 @@ def show_inventory(args: argparse.Namespace) -> int:
             for item in group:
                 print(clean(f"    {_label(item)}"))
         print()
-    return 0
 
 
 def show_check(args: argparse.Namespace) -> int:

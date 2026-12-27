@@ -57,7 +57,7 @@ _PRIVATE_IP = re.compile(
     r"(?<![\w.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?![\w.])"
 )
 _DEVICE = re.compile(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b", re.I)
-_BAD_NAME = re.compile(r'[<>:"|?*\\\x00-\x1f]|[ .]$')
+_BAD_NAME = re.compile(r'[<>:"|?*\\\x00-\x1f]|(?:[ .]$)')
 _RESERVED = re.compile(r"(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?", re.I)
 
 
