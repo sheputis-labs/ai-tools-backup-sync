@@ -19,7 +19,7 @@ from aisync.connect import Connector, InitStopped
 from aisync.documents import DocumentError, parse
 from aisync.inventory import collect
 from aisync.model import SyncClass
-from aisync.secrets import same_names
+from aisync.secrets import same_lines, same_names
 from aisync.state import StateError
 from aisync.store import NAMED
 
@@ -241,10 +241,16 @@ def test_a_secret_beside_plain_options(box, origin):  # noqa: F811
     for machine in (one, two):
         machine.machine = replace(machine.machine, public=lambda _: True)
     options = {
-        "mcpServers": {"s": {"region": "eu-west-1", "api_key": "hunter2abc"}},
+        "mcpServers": {
+            "s": {"region": "eu-west-1", "api_key": "hunter2abc"},
+            "pg": {"url": "postgresql://anna:hunter2abcd@db.example/shop"},
+            "both": {"url": "postgresql://anna:hunter2abcd@db.example/shop", "token": "hunter2x"},
+        },
         "options": {
             "mail": {"host": "mail.example", "stage": "production", "smtp_pass": "hunter2"},
             "args": ["--host", "mail.example", "--token=hunter2abcd"],
+            "one": ["--token=hunter2abcd"],
+            "two": [f"https://me:hunter2abcd@{n}.example/x" for n in "ab"],
         },
     }
     one.settings(
@@ -257,7 +263,7 @@ def test_a_secret_beside_plain_options(box, origin):  # noqa: F811
     one.push()
     names = ("base/claude/settings.json", "base/claude/CLAUDE.md")
     before = {n: tree(origin)[n] for n in names}
-    assert before[names[1]] == text.encode() and before[names[0]].count(b"aisync:secret:") == 3
+    assert before[names[1]] == text.encode() and before[names[0]].count(b"aisync:secret:") == 9
     one.write(".claude/rules/new.md", "A new file\n")
     one.push()
     assert {n: tree(origin)[n] for n in names} == before
@@ -338,6 +344,47 @@ def test_the_names_of_secrets_in_a_list():
     assert same_names({"k": "plain"}, {"k": a}, known) == {"k": "plain"}
     for new, old in ((f"-H {a}", "-H *"), ("-H *", f"-H {a}"), (f"* {a}", f"{b} *")):
         assert same_names(new, old, known) == new
+
+
+def test_the_secrets_in_the_lines_of_a_text():
+    known = {"A": "xy", "B": "xy", "C": "a-long-value"}
+    a, b, c = (f"${{aisync:secret:{n}}}" for n in "ABC")
+    old = f"one {a}\n\ntwo {b}\n\nthree {c}\nplain"
+    assert same_lines(f"one xy\n\ntwo xy\n\nthree {c}\nplain", old, known) == old
+    changed = f"new xy\none xy\n\nthree {c}\nplain\ntwo {a}"
+    assert same_lines(changed, old, known).split("\n")[:2] == ["new xy", f"one {a}"]
+    assert f"two {b}" in same_lines(f"two xy\n\nthree {c}", old, known)
+    # The user took a secret out, or a text is a secret only now.
+    assert same_lines("one *\ntwo xy", f"one {a}\ntwo {b}", known) == f"one *\ntwo {b}"
+    late = f"{a} and a-long-value"
+    assert same_lines(f"xy and {c}", late, known) == f"xy and {c}"
+    assert same_lines(f"one {a}", f"one {a}", {}) == f"one {a}"
+    assert same_lines("one xy", f"one {a}", {}) == "one xy"
+
+
+def test_a_short_value_in_a_text_on_one_machine(pair, origin):  # noqa: F811
+    one, two = pair
+    file, name = ".claude/rules/note.md", "base/claude/rules/note.md"
+    one.write(
+        ".claude.json", {"mcpServers": {"db": {"command": "x", "env": {"TOKEN": "long-tok-1"}}}}
+    )
+    store = one.engine().store
+    store.choose(items_of(one)[".claude.json > mcpServers > db"], SyncClass.SYNC)
+    store.save()
+    one.write(file, "Use long-tok-1 here.\nMore text.\n")
+    one.push()
+    before = tree(origin)[name]
+    two.answers = {"hidden": "zq7xk"}
+    two.pull()
+    assert two.read(file) == "Use zq7xk here.\nMore text.\n"
+    two.write(".claude/CLAUDE.md", "Another file\n")
+    two.push()
+    assert tree(origin)[name] == before
+    two.write(file, "Use zq7xk here.\nMore text.\nA new line.\n")
+    two.push()
+    assert b"zq7xk" not in history(origin)
+    one.pull()
+    assert one.read(file) == "Use long-tok-1 here.\nMore text.\nA new line.\n"
 
 
 def test_a_star_in_the_place_of_a_secret(pair, origin):  # noqa: F811

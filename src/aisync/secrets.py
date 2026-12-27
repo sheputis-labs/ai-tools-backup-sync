@@ -11,6 +11,7 @@ import tempfile
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from difflib import SequenceMatcher
 from itertools import pairwise
 from typing import Any
 
@@ -363,6 +364,29 @@ def same_names(new: Any, old: Any, known: Mapping[str, str]) -> Any:
     return new
 
 
+def same_lines(new: str, old: str, known: Mapping[str, str]) -> str:
+    """The portable text `new`, with each line that did not change as it is in `old`.
+
+    A machine can have a short value for a secret. Nobody can find such a value in a text, so
+    only the last synced text tells that it is a secret.
+    """
+
+    def live(line: str) -> str:
+        return _TOKEN_NAME.sub(lambda match: known.get(match[1], match[0]), line)
+
+    if new == old or not needed(old):
+        return new
+    ours, theirs = new.split("\n"), old.split("\n")
+    first, second = [live(line) for line in ours], [live(line) for line in theirs]
+    for start, other, size in SequenceMatcher(None, first, second, False).get_matching_blocks():
+        for number in range(size):
+            line = theirs[other + number]
+            rest = _TOKEN_NAME.sub("", line)
+            if not any(known.get(name, "") in rest for name in needed(ours[start + number])):
+                ours[start + number] = line
+    return "\n".join(ours)
+
+
 def _one_value(first: str, second: str, known: Mapping[str, str]) -> bool:
     return first in known and known[first] == known.get(second)
 
@@ -511,13 +535,13 @@ def _at_known_places(
     """Only the files of a plugin tell which of its options are sensitive, and they can be
     missing here. So the earlier decision about a place counts too."""
     before = dict(strings(base.get((item.file, item.key)), item.key)) if item.key else {}
-    # If the plugin marked a list or a table, each text in it was a secret, also with a plain
-    # name. Then a new entry is a secret too.
-    held = {k: text for k, text in before.items() if k[0] == "pluginConfigs" and needed(text)}
+    # If the plugin marked a list or a table, each text in it is completely a secret, also with a
+    # plain name. Then a new entry is a secret too. An address with a login is no such text.
+    texts = {k: text for k, text in before.items() if k[0] == "pluginConfigs" and text}
+    held = {k for k, text in texts.items() if _TOKEN_NAME.fullmatch(text)}
     tables = {k[:4] for k in held if len(k) > 4}
-    plain = {k[:4] for k, text in before.items() if text and not needed(text)}
-    marked = (k for k, text in held.items() if len(k) == 4 or not _says_secret(_name_of(k)))
-    options = {k[:4] for k in marked} - plain
+    marked = {k[:4] for k in held if len(k) == 4 or not _says_secret(_name_of(k))}
+    options = marked - {k[:4] for k in texts.keys() - held}
     for piece in pieces:
         value, text = _part(piece.text), before.get(piece.key, "")
         if not value:
