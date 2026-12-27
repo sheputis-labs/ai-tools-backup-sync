@@ -9,15 +9,33 @@ from .analysis import Report, analyze
 from .doctor import run_checks
 from .findings import SYSTEMS, Severity
 from .inventory import TOOLS, collect
+from .layers import LayerError
 from .machine import Machine
 from .markers import SHORTEST
 from .model import Item, SyncClass
+from .repository import RepositoryError
 from .resolve import resolve
 from .secretcli import NoTerminal
 from .secretstore import SecretStore, SecretStoreError, system_keychain
+from .snapshots import SnapshotError
+from .state import StateError
 from .store import Profile, Store, StoreError
+from .sync import Engine, SyncError
 from .variables import VariableError
 from .vault import VaultError
+
+ERRORS = (
+    StoreError,
+    VariableError,
+    SecretStoreError,
+    VaultError,
+    NoTerminal,
+    SyncError,
+    RepositoryError,
+    StateError,
+    SnapshotError,
+    LayerError,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         return args.run(args)
-    except (StoreError, VariableError, SecretStoreError, VaultError, NoTerminal) as error:
+    except ERRORS as error:
         print(f"aisync: {error}", file=sys.stderr)
         return 2
 
@@ -48,6 +66,22 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--target", choices=(*SYSTEMS, "wsl"), help="check one operating system")
     for command in (inventory, check):
         command.add_argument("--json", action="store_true", help="print JSON")
+    add(
+        "status",
+        lambda args: _engine().status() or 0,
+        "show local, remote, and conflicting changes",
+    )
+    diff = add("diff", show_diff, "show the changes in portable form")
+    diff.add_argument("item", nargs="?", default="")
+    for name, text in (
+        ("pull", "bring changes from the repository to this machine"),
+        ("push", "send changes from this machine to the repository"),
+    ):
+        command = add(name, run_sync, text)
+        command.set_defaults(action=name)
+        command.add_argument("--dry-run", action="store_true", help="stop after the plan")
+        command.add_argument("--yes", action="store_true", help="accept the plan, but not code")
+    add("undo", lambda args: 1 if _engine().undo() else 0, "bring back the files of the last pull")
     add("resolve", run_resolve, "decide each open finding and undecided item")
     classify = add("classify", run_classify, "set the class of one item")
     classify.add_argument("item", help='for example "claude/settings.json > env > NAME"')
@@ -57,6 +91,29 @@ def _parser() -> argparse.ArgumentParser:
     secrets.add_argument("action", choices=("list", "fill", "backup", "change-password"))
     add("doctor", doctor, "check the programs that aisync needs")
     return parser
+
+
+def _engine() -> Engine:
+    machine = Machine.current()
+    store = Store.open(machine)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    return Engine(machine, store, _secret_store(store), interactive)
+
+
+def show_status(_: argparse.Namespace) -> int:
+    _engine().status()
+    return 0
+
+
+def show_diff(args: argparse.Namespace) -> int:
+    if not _engine().diff(args.item):
+        print("No difference.")
+    return 0
+
+
+def run_sync(args: argparse.Namespace) -> int:
+    result = getattr(_engine(), args.action)(yes=args.yes, dry_run=args.dry_run)
+    return 1 if result.left else 0
 
 
 def doctor(_: argparse.Namespace) -> int:

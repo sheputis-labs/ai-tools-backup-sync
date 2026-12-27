@@ -316,4 +316,7 @@ def _herdr_keys(keys: Mapping, new_key) -> dict:
             key = new_key(section, value)
             if key is not None:
                 result[name] = key
+        # An empty value here would switch the default binding of Herdr off.
+        if value and name in result and not result[name]:
+            del result[name]
     return result

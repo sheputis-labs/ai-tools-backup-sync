@@ -50,17 +50,17 @@
 - [x] 6.4 Write the vault with `pyrage`: create, open, merge, and password change
 - [x] 6.5 Test that the public `age` program opens the vault
 - [x] 6.6 Test that no secret and no Master Password appears in the output or in the shared configuration
-- [ ] 6.7 Repeat this test for snapshot names, logs, and git objects, after group 7 adds them
+- [x] 6.7 Repeat this test for snapshot names, logs, and git objects, after group 7 adds them
 
 ## 7. Sync engine
 
-- [ ] 7.1 Write the state store, the lock, and the last synced version
-- [ ] 7.2 Write the three-way merge for JSON, TOML, lists, and text
-- [ ] 7.3 Write status, diff, push, and pull with a plan
-- [ ] 7.4 Write conflict handling, first sync, and the deletion limits
-- [ ] 7.5 Write approval for executable content
-- [ ] 7.6 Write atomic writes, the compare step, snapshots, and undo
-- [ ] 7.7 Write the Windows file layer: access lists, locked files, copies for symlinks, and paths without case
+- [x] 7.1 Write the state store, the lock, and the last synced version
+- [x] 7.2 Write the three-way merge for JSON, TOML, lists, and text
+- [x] 7.3 Write status, diff, push, and pull with a plan
+- [x] 7.4 Write conflict handling, first sync, and the deletion limits
+- [x] 7.5 Write approval for executable content
+- [x] 7.6 Write atomic writes, the compare step, snapshots, and undo
+- [x] 7.7 Write the Windows file layer: access lists, locked files, copies for symlinks, and paths without case
 
 ## 8. Storage and archive
 

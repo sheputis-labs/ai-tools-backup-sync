@@ -4,12 +4,13 @@ This project is a tool that backs up the user-level configuration of AI coding t
 
 The tool moves instructions, skills, plugins, styling, key bindings, and settings. Items that belong to an account, an employer, or a client stay on the machine by default. A guest mode sets up a workstation at another company, with no way to push from it.
 
-The project is at an early stage. It can list and analyze your configuration, but it cannot back up or sync yet. These commands only read files:
+The project is at an early stage. It can list and analyze your configuration. Push and pull exist, but they have no connection to GitHub yet. These commands only read files:
 
 ```
 uvx --from git+https://github.com/sheputis-labs/ai-tools-backup-sync aisync inventory
 uvx --from git+https://github.com/sheputis-labs/ai-tools-backup-sync aisync check
 uvx --from git+https://github.com/sheputis-labs/ai-tools-backup-sync aisync doctor
+uvx --from git+https://github.com/sheputis-labs/ai-tools-backup-sync aisync status
 ```
 
 `aisync resolve`, `aisync classify`, and `aisync marker` store your decisions in `~/.local/state/aisync`, or in `%LOCALAPPDATA%\aisync` on Windows. They do not change the files of a tool.

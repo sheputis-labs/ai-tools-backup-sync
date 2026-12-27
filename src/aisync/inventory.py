@@ -21,6 +21,8 @@ def collect(machine: Machine) -> dict[str, list[Item] | None]:
 
 def locate(machine: Machine, item: Item) -> Path:
     """The live file or folder of an item."""
+    if item.path.startswith("~/"):
+        return machine.home / item.path[2:]
     path = Path(item.path)
     if path.is_absolute():
         return path

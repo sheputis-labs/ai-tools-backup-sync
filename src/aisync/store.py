@@ -93,6 +93,21 @@ class Rules:
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise StoreError(f"a rule is not valid: {error}") from None
 
+    def keyed(self) -> dict[str, dict]:
+        """Each rule with a name, so that two versions can merge."""
+        return {
+            "variables": dict(self.variables),
+            "roles": {r: r for r in self.roles},
+            "accepted": {d: d for d in self.accepted},
+            "choices": {(c.item, c.key): c for c in self.choices},
+            "keymaps": {(m.tool, m.system): m for m in self.keymaps},
+        }
+
+    @classmethod
+    def from_keyed(cls, tables: Mapping[str, dict]) -> "Rules":
+        lists = {n: list(tables[n].values()) for n in ("roles", "accepted", "choices", "keymaps")}
+        return cls(variables=dict(tables["variables"]), **lists)
+
     def tables(self) -> dict:
         accepted = [
             {"item": d.item, "key": list(d.key), "check": d.check, "evidence": d.evidence}
@@ -150,10 +165,30 @@ class Store:
         return store
 
     def save(self) -> None:
-        head = {"format": FORMAT}
-        _write(self.portable / "aisync.toml", head | self.shared.tables())
+        write_private(self.portable / "aisync.toml", self.shared_text())
         head = {"id": self.machine_id, "markers": self.markers}
         _write(self.folder / "machine.toml", head | self.local.tables())
+
+    def merge_shared(self, base: bytes, remote: bytes) -> None:
+        """Join the shared rules with those of the repository. A new local answer wins."""
+        texts = (_parse(base, "the last rules"), _parse(remote, "aisync.toml in the repository"))
+        if texts[1].get("format", FORMAT) > FORMAT:
+            raise StoreError("the repository needs a newer version of aisync")
+        old, there = (Rules.read(t).keyed() for t in texts)
+        here = self.shared.keyed()
+        result = {}
+        for table, rows in here.items():
+            merged = {}
+            for name in dict.fromkeys((*there[table], *rows)):
+                local, before = rows.get(name), old[table].get(name)
+                row = there[table].get(name) if local == before else local
+                if row is not None:
+                    merged[name] = row
+            result[table] = merged
+        self.shared = Rules.from_keyed(result)
+
+    def shared_text(self) -> bytes:
+        return _dump({"format": FORMAT} | self.shared.tables())
 
     def variables(self) -> dict[str, str]:
         """The value of this machine wins over the shared default."""
@@ -229,16 +264,24 @@ def state_folder(machine: Machine) -> Path:
 
 def _read(file: Path) -> dict:
     try:
-        return tomllib.loads(file.read_text("utf-8"))
+        return _parse(file.read_bytes(), file.name)
     except FileNotFoundError:
         return {}
+
+
+def _parse(content: bytes, name: str) -> dict:
+    try:
+        return tomllib.loads(content.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
-        raise StoreError(f"{file.name} is not valid TOML") from None
+        raise StoreError(f"{name} is not valid TOML") from None
+
+
+def _dump(tables: Mapping) -> bytes:
+    return tomlkit.dumps({k: v for k, v in tables.items() if v not in ({}, [], "")}).encode()
 
 
 def _write(file: Path, tables: Mapping) -> None:
-    text = tomlkit.dumps({k: v for k, v in tables.items() if v not in ({}, [], "")})
-    write_private(file, text.encode())
+    write_private(file, _dump(tables))
 
 
 @dataclass(frozen=True)

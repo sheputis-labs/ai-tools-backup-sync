@@ -127,7 +127,11 @@ On the first pull, no base exists. The tool shows each difference and asks. A de
 
 A pull runs these steps: get a lock, fetch, render to a staging folder, check, show the plan, take a snapshot, write. Each file write is atomic. Before each write, the tool compares the live file with the version it read. If a running tool changed the file, the item stops and the user runs the pull again. The tool keeps the last 20 snapshots, and `aisync undo` restores one.
 
-After a pull, `herdr config check`, `herdr server reload-config`, and `herdr-app check <mod>` run when they apply.
+After a pull that changes the Herdr configuration, `herdr config check` and `herdr server reload-config` run.
+
+The tool reads the repository from git objects and never from files that git writes. It refuses a path that leaves the tool folder, a credential file, and each item that never syncs. So write access to the repository gives no write access to other files. A file outside the tool folder, for example an import from `~/notes`, needs approval each time it changes.
+
+If an item stays unchanged after a pull, the last synced version of this item stays too. The next pull offers it again, and a push does not report it as deleted.
 
 ### 10. Approval for executable content
 
@@ -238,6 +242,7 @@ aisync doctor               check programs, sign-in, and permissions
 ai-tools-config
   aisync.toml               format version, rules, variables, role names
   base/claude/...  base/herdr/...
+  base/files.json           executable flags and links, one such file in each layer
   extensions/...            source of self-made plugins and mods
   layers/os/<os>/...  layers/role/<role>/...
 

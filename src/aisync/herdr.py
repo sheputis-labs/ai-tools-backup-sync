@@ -13,6 +13,7 @@ from .shipped import Shipped, key_difference
 TERMINAL = load_adapter("herdr")
 APP = load_adapter("herdr-app")
 # Herdr writes these editor support files into mod folders and does not record them.
+UNCHANGED = "shipped by Herdr, unchanged"
 GENERATED = {".DS_Store", "jsconfig.json", "gpui-kit.d.ts", "herdr.d.ts"}
 
 
@@ -59,7 +60,7 @@ def _shipped_file(item: Item, file: Path, shipped: Shipped) -> Item:
     if same is None:
         return replace(item, note="cannot tell if this shipped file has changes")
     if same:
-        return replace(item, cls=SyncClass.NEVER, note="shipped by Herdr, unchanged")
+        return replace(item, cls=SyncClass.NEVER, note=UNCHANGED)
     if item.path == "keys.json" and app_key_changes(file, shipped) is None:
         return replace(item, note="cannot compare the keys with the default keys")
     note = "only your changes sync" if item.path == "keys.json" else "made or changed by you"
@@ -94,7 +95,7 @@ def _mod(folder: Path, shipped: Mapping | None) -> Item:
     elif folder.name not in shipped:
         cls, note = SyncClass.SYNC, "not shipped by Herdr"
     elif _hashes(folder) == shipped[folder.name]:
-        cls, note = SyncClass.NEVER, "shipped by Herdr, unchanged"
+        cls, note = SyncClass.NEVER, UNCHANGED
     else:
         cls, note = SyncClass.SYNC, "shipped by Herdr, changed"
     return Item("herdr-app", path, cls, "plugins", (), note, executable=True)

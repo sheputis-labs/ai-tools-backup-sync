@@ -12,7 +12,7 @@ def write_private(file: Path, content: bytes) -> None:
     handle, name = tempfile.mkstemp(dir=file.parent, prefix=".aisync-")  # mode 0600
     try:
         if os.name == "nt":
-            _restrict(name)
+            restrict(name)
         with os.fdopen(handle, "wb") as stream:
             stream.write(content)
         os.replace(name, file)
@@ -21,7 +21,7 @@ def write_private(file: Path, content: bytes) -> None:
         raise
 
 
-def _restrict(name: str) -> None:
+def restrict(name: str) -> None:
     """Remove the inherited access list, and allow this account only."""
     user = f"{os.environ.get('USERDOMAIN', '.')}\\{os.environ['USERNAME']}"
     command = ["icacls", name, "/inheritance:r", "/grant:r", f"{user}:F"]

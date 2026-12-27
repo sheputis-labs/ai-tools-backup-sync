@@ -67,12 +67,18 @@ def show(store: Store, secrets: SecretStore, say=print) -> int:
     return 0
 
 
-def fill(store: Store, secrets: SecretStore, ask: Ask = hidden, say=print) -> list[str]:
+def fill(
+    store: Store,
+    secrets: SecretStore,
+    ask: Ask = hidden,
+    say=print,
+    need: dict[str, list[str]] | None = None,
+) -> list[str]:
     """Get each missing value: from the vault first, then from the user.
 
     Returns the names that are still missing.
     """
-    need = needed_names(store)
+    need = needed_names(store) if need is None else need
     missing = [n for n in sorted(need) if secrets.get(n) is None]
     if not missing:
         say("No secret is missing.")
