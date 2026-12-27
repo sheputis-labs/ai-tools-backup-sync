@@ -107,6 +107,7 @@ def test_half_of_a_character(pair, origin, tmp_path):  # noqa: F811
         ("DB_PASS_1", "hunter2"),
         ("DB_PASSWORD_2", "1234567"),
         ("PIN2", "7654321"),
+        ("DB_PASS1", "hunter2"),
         ("DB_PASS_MODERN", "hunter2"),
         ("ENCRYPTION_PRIMARY_KEY", "k9f2Lq8"),
         ("ADMIN_PASS_PROD", "tiger-lily-42"),
@@ -138,6 +139,7 @@ def test_plain_variables_stay_plain(box):  # noqa: F811
         "BYPASS": "some-host",
         "PASS_THROUGH": "all",
         "PASS_RATE": "0.95",
+        "LED_PIN2": "17",
         "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "3600000",
         "MAX_THINKING_TOKENS": "31999",
         "AWS_REGION": "us-east-1",
@@ -233,6 +235,54 @@ def test_an_option_stays_secret_without_the_files_of_its_plugin(box, origin):  #
     assert not [
         w for w in ("blu3x", "skyy1", "r3dzz", "c0d3a", "c0d3b", "n3wzz") if w.encode() in texts
     ]
+
+
+def test_a_secret_beside_plain_options(box, origin):  # noqa: F811
+    """One secret in a table does not make the values beside it secret at the next push."""
+    one, two = box("one"), box("two")
+    for machine in (one, two):
+        machine.machine = replace(machine.machine, public=lambda _: True)
+    options = {
+        "mcpServers": {"s": {"region": "eu-west-1", "api_key": "hunter2abc"}},
+        "options": {
+            "mail": {"host": "mail.example", "stage": "production", "smtp_pass": "hunter2"},
+            "args": ["--host", "mail.example", "--token=hunter2abcd"],
+        },
+    }
+    one.settings(
+        extraKnownMarketplaces={"tools": {"source": {"source": "github", "repo": "x/tools"}}},
+        enabledPlugins={"a@tools": True},
+        pluginConfigs={"a@tools": options},
+    )
+    text = "Deploy to eu-west-1 first. This is production. Ask mail.example.\n"
+    one.write(".claude/CLAUDE.md", text)
+    one.push()
+    names = ("base/claude/settings.json", "base/claude/CLAUDE.md")
+    before = {n: tree(origin)[n] for n in names}
+    assert before[names[1]] == text.encode() and before[names[0]].count(b"aisync:secret:") == 3
+    one.write(".claude/rules/new.md", "A new file\n")
+    one.push()
+    assert {n: tree(origin)[n] for n in names} == before
+    two.answers = {"hidden": "typed-here-1"}
+    two.pull()
+    two.write(".claude/rules/newer.md", "A newer file\n")
+    two.push()
+    assert {n: tree(origin)[n] for n in names} == before
+    assert two.read(".claude/CLAUDE.md") == text
+
+    # A new plain value beside a password, in a table that held only the password.
+    one.pull()
+    settings = one.json(".claude/settings.json")
+    config = settings["pluginConfigs"]["a@tools"]
+    config["options"]["login"] = {"smtp_pass": "hunter2"}
+    one.settings(**settings)
+    one.push()
+    config["options"]["login"]["zone"] = "production"
+    one.settings(**settings)
+    one.push()
+    assert tree(origin)[names[1]] == text.encode()
+    got = json.loads(tree(origin)[names[0]])["pluginConfigs"]["a@tools"]["options"]["login"]
+    assert got["zone"] == "production" and "aisync:secret:" in got["smtp_pass"]
 
 
 def test_one_value_for_two_secrets(pair, origin):  # noqa: F811

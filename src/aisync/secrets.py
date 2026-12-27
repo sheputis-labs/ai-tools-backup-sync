@@ -32,7 +32,7 @@ _MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I
 # In a table of environment variables, and in the options of a plugin, the name decides, also
 # for a value that is made of plain words, for example `correct-horse`.
 _ENV_NAME = re.compile(
-    r"encryption|signing|(?:^|[_-])(?:key|salt|pin\d*|login|cookie)$|pwd\d*$|(?<!by)(?<!com)pass$"
+    r"encryption|signing|(?:^|[_-])(?:key|salt|pin\d*|login|cookie)$|pwd\d*$|(?<!by)(?<!com)pass\d*$"
     r"|(?:^|[_-])pass[_-](?!thr|(?:rate|mode|count|limit)(?:$|[_-]))",
     re.I,
 )
@@ -155,20 +155,32 @@ def _maybe(name: str, value: str) -> bool:
     return bool(_MAYBE.search(name)) and long and not (_harmless(value) or _CHORD.fullmatch(value))
 
 
+def _split(name: str) -> str:
+    return re.sub(r"(?<=[a-z\d])(?=[A-Z])", "_", name)  # `loginKey` is `login_Key`
+
+
+def _says_secret(name: str) -> bool:
+    name = _split(name)
+    return bool(_ENV_NAME.search(name) or _NAME.search(name))
+
+
+def _name_of(key: tuple[str, ...]) -> str:
+    """The last part of a key that is not a place in a list."""
+    return next((k for k in reversed(key) if not k.isdigit()), "")
+
+
 def _in_env(name: str, value: str) -> bool:
-    name = re.sub(r"(?<=[a-z\d])(?=[A-Z])", "_", name)  # `loginKey` is `login_Key`
-    if (_OTHER_KEY.search(name) and _words(value)) or not (
-        _ENV_NAME.search(name) or _NAME.search(name)
-    ):
+    name = _split(name)
+    if (_OTHER_KEY.search(name) and _words(value)) or not _says_secret(name):
         return False
     if value.isdecimal():  # a limit of tokens or a time has up to seven digits
-        return bool(_PASSWORD_NAME.search(name)) or len(value) > 7
+        return len(value) > (2 if _PASSWORD_NAME.search(name) else 7)
     return not _switch(value)
 
 
 def _in_option(piece: Piece) -> bool:
     """A value in the options of a plugin. An option can hold a key of the keyboard."""
-    name = next((k for k in reversed(piece.key) if not k.isdigit()), "")  # not a place in a list
+    name = _name_of(piece.key)
     key = _CHORD.fullmatch(piece.text) or _KEYBOARD.fullmatch(piece.text)
     return _in_env(name, piece.text) and not (key and not _PASSWORD_NAME.search(name))
 
@@ -502,10 +514,13 @@ def _at_known_places(
     """Only the files of a plugin tell which of its options are sensitive, and they can be
     missing here. So the earlier decision about a place counts too."""
     before = dict(strings(base.get((item.file, item.key)), item.key)) if item.key else {}
-    # A list or a table of an option is sensitive as a whole, also after a change of its order.
-    options = {k for k, text in before.items() if k[0] == "pluginConfigs" and needed(text)}
-    tables = {k[:4] for k in options if len(k) > 4}
-    options = {k[:4] for k in options}
+    # If the plugin marked a list or a table, each text in it was a secret, also with a plain
+    # name. Then a new entry is a secret too.
+    held = {k: text for k, text in before.items() if k[0] == "pluginConfigs" and needed(text)}
+    tables = {k[:4] for k in held if len(k) > 4}
+    plain = {k[:4] for k, text in before.items() if text and not needed(text)}
+    marked = (k for k, text in held.items() if len(k) == 4 or not _says_secret(_name_of(k)))
+    options = {k[:4] for k in marked} - plain
     for piece in pieces:
         value, text = _part(piece.text), before.get(piece.key, "")
         if not value:
