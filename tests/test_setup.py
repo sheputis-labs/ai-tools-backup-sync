@@ -764,16 +764,17 @@ def test_a_later_change_after_a_rename_in_another_case(station, first, tmp_path,
     station.setup(newer(first, tmp_path, "2.zip"))
     station.write(".claude/rules/style.md", "my text\n")
     station.answers["  > "] = answer
+    one_file = (station.home / ".claude/RULES").exists()  # as on macOS and Windows
     assert station.remove() == []
     names = {p.name for p in (station.home / ".claude/rules").iterdir()}
-    if len(names) == 1:  # one file, as on macOS and Windows
+    if one_file:
         name, text = ("style.md", "my text\n") if answer == "k" else ("Style.md", "same\n")
         assert names == {name} and station.read(f".claude/rules/{name}") == text
         assert ("does not come back" in station.text) == (answer == "k")
         assert "bring back the earlier file" in station.text
     else:
         assert station.read(".claude/rules/Style.md") == "same\n"
-        assert station.read(".claude/rules/style.md") == "my text\n"
+        assert names == ({"Style.md", "style.md"} if answer == "k" else {"Style.md"})
 
 
 def test_a_file_that_was_a_list(station, first, tmp_path):
