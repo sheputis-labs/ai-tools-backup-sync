@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from . import claude, herdr
+from . import claude, extensions, herdr
 from .machine import Machine
 from .model import Item
 
@@ -24,6 +24,8 @@ def locate(machine: Machine, item: Item) -> Path:
     if item.path.startswith("~/"):
         return machine.home / item.path[2:]
     path = Path(item.path)
+    if item.tool == "claude" and item.path.startswith(extensions.AREA + "/"):
+        return extensions.live_path(machine, item.path)
     if item.tool == "claude" and item.path.startswith("projects/@home"):
         path = Path(claude.project_folder(item.path, machine))
     if path.is_absolute():

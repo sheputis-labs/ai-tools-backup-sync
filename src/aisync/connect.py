@@ -10,10 +10,11 @@ from pathlib import Path
 from .github import GitHub, GitHubError, Repo, Run, accounts
 from .machine import Machine
 from .repository import Repository
-from .store import Connection, Store, StoreError, rules_kind
+from .store import SYNCED, Connection, Store, StoreError, rules_kind
 
 NAMES = {"portable": "ai-tools-config", "private": "ai-tools-config-private"}
-SYNCED = {"portable": "synced.json", "private": "synced-private.json"}
+# `ssh://git@host` holds a name only, and that is fine.
+_PASSWORD = re.compile(r"https?://[^/]*@|[a-z][\w+.-]*://[^/@]*:[^/]*@", re.I)
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
 
@@ -98,7 +99,7 @@ class Connector:
 
     def read_only(self, url: str) -> Connection:
         """For a deploy key or another credential that git already has."""
-        if url.startswith("-") or "::" in url or re.match(r"https?://[^/]*@", url):
+        if url.startswith("-") or "::" in url or _PASSWORD.match(url):
             raise InitStopped("this address is not valid. It must not hold a password")
         self._free("portable")
         connection = Connection(url)
@@ -155,12 +156,13 @@ class Connector:
                 if (folder / name).is_file():
                     (fresh / name).parent.mkdir(exist_ok=True)
                     shutil.copy2(folder / name, fresh / name)
+            # The record of the last sync belongs to the old repository. With a new and empty
+            # one, it would look like a deletion of everything.
+            (self.store.folder / SYNCED[kind]).unlink(missing_ok=True)
             remove_folder(folder)
             fresh.rename(folder)
         finally:
             remove_folder(fresh)
-        # The record of the last sync belongs to the old repository.
-        (self.store.folder / SYNCED[kind]).unlink(missing_ok=True)
         self.store.connections[kind] = connection
         self.store.save()
 

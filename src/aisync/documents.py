@@ -1,8 +1,10 @@
 """Read and write JSON and TOML without loss of unknown keys, order, or TOML comments."""
 
+import codecs
 import json
 import re
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,6 +52,11 @@ def parse(text: str, kind: str) -> Document:
         raise DocumentError(f"invalid JSON at line {error.lineno}") from None
     if not isinstance(data, dict):
         raise DocumentError("the top level is not an object")
+    if re.search(r"\\u[dD][89a-fA-F]", text):  # half of a pair, which no file can hold
+        try:
+            json.dumps(data, ensure_ascii=False).encode()
+        except UnicodeEncodeError:
+            raise DocumentError("the JSON holds a character that is not complete") from None
     match = re.match(r"\s*\{\r?\n([ \t]+)", text)
     indent = match.group(1) if match else (None if data else 2)
     return Document("json", data, indent, text.endswith("\n"))
@@ -79,3 +86,38 @@ def set_path(data: MutableMapping[str, Any], key: tuple[str, ...], value: Any) -
             child = data[part]  # tomlkit stores its own table object
         data = child
     data[key[-1]] = value
+
+
+def strings(value: Any, key: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], str]]:
+    """Each text in a value, with its key path. A key with a path in it counts too."""
+    if isinstance(value, str):
+        yield key, value
+    elif isinstance(value, Mapping):
+        for name, child in value.items():
+            if "/" in name or "\\" in name:
+                yield (*key, name), name
+            yield from strings(child, (*key, name))
+    elif isinstance(value, list):
+        for number, child in enumerate(value):
+            yield from strings(child, (*key, str(number)))
+
+
+def readable(content: bytes) -> tuple[str | None, bool]:
+    """The text of a file, and True if it is not UTF-8. None for an image and similar files."""
+    with suppress(UnicodeDecodeError):
+        text = content.decode("utf-8-sig")
+        if "\0" not in text:
+            return text, False
+    if content.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return content.decode("utf-32", "replace"), True
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return content.decode("utf-16", "replace"), True
+    half = max(len(content) // 2, 1)
+    for name, zeros in (("utf-16-le", content[1::2]), ("utf-16-be", content[::2])):
+        if zeros.count(0) > half * 0.6:
+            return content.decode(name, "replace"), True
+    start = content[:4096]
+    control = sum(b < 9 or (13 < b < 32 and b != 27) for b in start)
+    if control <= len(start) // 50:
+        return content.decode("latin-1"), True
+    return None, True

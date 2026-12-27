@@ -194,7 +194,7 @@ def test_npx_server_on_windows(mac):
 def test_profiles(mac, monkeypatch):
     write(mac.home / ".claude/statusline.sh", STATUS)
     monkeypatch.setattr("aisync.analysis.tool_versions", lambda which: {"claude": "2.1.300"})
-    old = Profile("m2", "linux", (), {"claude": "2.1.9"}, ("git",))
+    old = Profile("m2", "linux", (), {"claude": "2.1.9"}, ("jq",))
     report = run(mac, profiles=[old])
     assert [f.message for f in found(report, "version")] == [
         "m2 has claude 2.1.9, which is older than 2.1.300"

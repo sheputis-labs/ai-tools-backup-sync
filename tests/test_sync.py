@@ -319,12 +319,9 @@ def test_approval(pair):
     two.pull()
     assert two.json(".claude/settings.json")["hooks"] == hook("echo first")
 
-    # The same content again needs no question.
-    two.settings(hooks={})
-    two.push()
-    one.pull()
-    one.settings(hooks=hook("echo first"))
-    one.push()
+    # The same version again needs no question.
+    two.engine().undo()
+    assert "hooks" not in two.json(".claude/settings.json")
     two.interactive = False
     two.pull(yes=True)
     assert two.json(".claude/settings.json")["hooks"] == hook("echo first")
@@ -554,7 +551,6 @@ def test_hostile_repository(pair, origin, tmp_path):
     result = two.pull(yes=True)
     assert result.written == []
     assert set(map(sync.label, result.left)) == {
-        "claude/~/.zshrc",
         "claude/unknown.sh",
         "claude/skills/link",
         "claude/settings.json > env > X",
@@ -562,6 +558,7 @@ def test_hostile_repository(pair, origin, tmp_path):
     assert two.read(".claude/.credentials.json") == "mine"
     two.engine().status()
     assert "refused from the repository: claude/.credentials.json" in two.text
+    assert "refused from the repository: claude/~/.zshrc" in two.text
 
 
 def test_output_cannot_control_the_terminal(pair, origin, tmp_path):

@@ -8,9 +8,12 @@ outside the clone.
 import os
 import re
 import subprocess
+import tempfile
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
+
+from .programs import required
 
 Tree = dict[str, bytes]
 BRANCH = "main"
@@ -22,6 +25,8 @@ _SAFE = (
     "core.symlinks=false",
     "core.fsmonitor=false",
     "commit.gpgSign=false",
+    "gc.auto=0",  # no git process in the background after a command of aisync
+    "maintenance.auto=false",
     "protocol.ext.allow=never",
     "user.name=aisync",
     "user.email=aisync@localhost",
@@ -47,7 +52,11 @@ class Repository:
         return (self.folder / ".git").is_dir()
 
     def _run(self, *args: str, data: bytes | None = None) -> subprocess.CompletedProcess:
-        command = ["git", *(part for option in _SAFE for part in ("-c", option)), *args]
+        try:
+            program = required("git")
+        except FileNotFoundError:
+            raise RepositoryError("git is not installed") from None
+        command = [program, *(part for option in _SAFE for part in ("-c", option)), *args]
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
             if name in os.environ:
@@ -60,8 +69,6 @@ class Repository:
                 command, cwd=self.folder, env=env, input=data, capture_output=True,
                 timeout=120, check=False,
             )  # fmt: skip
-        except FileNotFoundError:
-            raise RepositoryError("git is not installed") from None
         except subprocess.TimeoutExpired:
             raise RepositoryError(f"git {args[0]} did not finish") from None
 
@@ -136,17 +143,13 @@ class Repository:
             raise BehindError
         old = self.tree(self.head)
         try:
-            for name in old.keys() - new.keys():
-                (self.folder / name).unlink(missing_ok=True)
-            for name, content in new.items():
-                file = self.folder / name
-                if not file.is_file() or file.read_bytes() != content:
-                    file.parent.mkdir(parents=True, exist_ok=True)
-                    file.write_bytes(content)
-            self.git("add", "-A", "-f", ".")
+            self._stage(new)
             self.git("commit", "-q", "--no-verify", "-m", message)
             if self.tree("HEAD") != dict(new):
                 raise RepositoryError("the commit does not hold the expected files")
+            for name in old.keys() - new.keys():
+                (self.folder / name).unlink(missing_ok=True)
+            self.git("reset", "-q", "--hard", "HEAD")
             result = self._run("push", "-q", "origin", f"HEAD:refs/heads/{BRANCH}")
             if result.returncode:
                 if b"rejected" in result.stderr or b"fetch first" in result.stderr:
@@ -156,6 +159,23 @@ class Repository:
         except BaseException:
             self._go_back()
             raise
+
+    def _stage(self, new: Mapping[str, bytes]) -> None:
+        """Fill the index without the files of the clone. On macOS and Windows, two names that
+        differ only in case are one file, but in the repository they are two."""
+        with tempfile.TemporaryDirectory(dir=self.folder / ".git") as folder:
+            files = [Path(folder, str(number)) for number in range(len(new))]
+            for file, content in zip(files, new.values(), strict=True):
+                file.write_bytes(content)
+            paths = "\n".join(file.as_posix() for file in files) + "\n"
+            command = ("hash-object", "-w", "--no-filters", "--stdin-paths")
+            ids = self.git(*command, data=paths.encode()).split()
+        rows = [
+            b"100644 " + number + b"\t" + name.encode("utf-8", "surrogateescape")
+            for number, name in zip(ids, new, strict=True)
+        ]
+        self.git("read-tree", "--empty")
+        self.git("update-index", "-z", "--index-info", data=b"\0".join(rows) + b"\0")
 
     def _go_back(self) -> None:
         if self.remote_head:

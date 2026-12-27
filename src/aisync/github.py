@@ -13,6 +13,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from .programs import required
+
 HOST = "github.com"
 Run = Callable[[list[str], Mapping[str, str]], tuple[int, str, str]]
 
@@ -46,8 +48,8 @@ class Repo:
 def run_gh(args: list[str], env: Mapping[str, str]) -> tuple[int, str, str]:
     try:
         done = subprocess.run(
-            ["gh", *args], env=dict(env), capture_output=True, text=True, encoding="utf-8",
-            timeout=60, check=False, stdin=subprocess.DEVNULL,
+            [required("gh"), *args], env=dict(env), capture_output=True, text=True,
+            encoding="utf-8", timeout=60, check=False, stdin=subprocess.DEVNULL,
         )  # fmt: skip
     except FileNotFoundError:
         raise GitHubError("the program gh is not installed") from None
@@ -97,14 +99,15 @@ class GitHub:
         the address. Both can lead to another account, so they do not count here.
         """
         login = base64.b64encode(f"x-access-token:{self.token()}".encode()).decode()
-        options = {
-            f"http.https://{HOST}/.extraheader": f"AUTHORIZATION: basic {login}",
-            "credential.helper": "",
-            f"url.{url}.insteadOf": url,  # the longest match wins
-            f"url.{url}.pushInsteadOf": url,
-        }
+        options = [
+            (f"http.{url}.extraheader", ""),  # removes a header from the files of the user
+            (f"http.{url}.extraheader", f"AUTHORIZATION: basic {login}"),
+            ("credential.helper", ""),
+            (f"url.{url}.insteadOf", url),  # the longest match wins
+            (f"url.{url}.pushInsteadOf", url),
+        ]
         result = {"GIT_CONFIG_COUNT": str(len(options))}
-        for number, (name, value) in enumerate(options.items()):
+        for number, (name, value) in enumerate(options):
             result |= {f"GIT_CONFIG_KEY_{number}": name, f"GIT_CONFIG_VALUE_{number}": value}
         return result
 

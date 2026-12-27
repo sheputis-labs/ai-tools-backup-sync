@@ -56,6 +56,15 @@ _CALL = re.compile(
 )
 
 
+CODE = {".py": "python3", ".js": "node", ".mjs": "node", ".rb": "ruby", ".pl": "perl"}
+_STARTED = re.compile(
+    r"\b(?:subprocess\.\w+|Popen|check_output|check_call|execFile(?:Sync)?|execSync|spawn(?:Sync)?"
+    r"|os\.system|shutil\.which)\(\s*\[?\s*[rf]?[\"'`]([A-Za-z][\w.+-]*)"
+)
+_FRONT = re.compile(r"---\s*\n(.*?)\n---\s*(?:\n|$)", re.S)
+_SERVERS = re.compile(r"^mcpServers:[ \t]*((?:.*)(?:\n[ \t]*-[ \t]*[\w-]+[ \t]*$)*)", re.M)
+
+
 def _runs_in_quotes(match: re.Match[str]) -> str:
     """Inside double quotes, only the text in $( ) runs. Pipes there are plain text."""
     inner = re.findall(r"\$\([^)]*\)", match[0]) if match[0][0] == '"' else []
@@ -74,8 +83,51 @@ def script_programs(script: str) -> set[str]:
     return {name for name in _CALL.findall(text) if name not in COMMON and name not in own}
 
 
+def interpreter(text: str) -> str:
+    """The program in the first line, for example `python3` in `#!/usr/bin/env python3`."""
+    if not text.startswith("#!"):
+        return ""
+    words = text[2:].split("\n", 1)[0].split()
+    if words and words[0].endswith("/env"):
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    return PurePosixPath(words[0]).name if words else ""
+
+
+def is_shell(name: str, program: str) -> bool:
+    return program in SHELLS or (not program and name.endswith((".sh", ".bash", ".zsh")))
+
+
+def file_programs(name: str, text: str) -> set[str]:
+    """Programs that a script file needs, with its interpreter."""
+    program = interpreter(text)
+    if is_shell(name, program):
+        return script_programs(text)
+    suffix = PurePosixPath(name).suffix
+    if not program and "scripts/" in name:
+        program = CODE.get(suffix, "")
+    if not program and suffix not in CODE:
+        return set()
+    return ({program} | set(_STARTED.findall(text))) - COMMON - {""}
+
+
+def front_matter_needs(text: str) -> tuple[set[str], set[str]]:
+    """Programs and MCP servers that the first block of a skill or an agent names."""
+    match = _FRONT.match(text)
+    if not match:
+        return set(), set()
+    lines = [x for x in match[1].splitlines() if not x.lower().startswith("disallowed")]
+    block = "\n".join(lines)
+    listed = _SERVERS.search(block)
+    servers = set(re.findall(r"\w[\w-]*", listed[1])) if listed else set()
+    servers |= {s for s in re.findall(r"\bmcp__([\w-]+?)(?:__|\b)", block)}
+    programs = set(re.findall(r"\bBash\(\s*([A-Za-z][\w.+-]*)", block))
+    # A server of a plugin comes with the plugin.
+    return programs - COMMON, {s for s in servers if not s.startswith("plugin_")}
+
+
 def command_programs(command: str) -> set[str]:
     """Programs in one command line, with the shell if one is named."""
+    command = re.sub(r"(?<![\w])[A-Za-z]:(?=[\\/])", "", command)  # the drive of a Windows path
     found = script_programs(command)
     try:
         words = shlex.split(command, posix=True)

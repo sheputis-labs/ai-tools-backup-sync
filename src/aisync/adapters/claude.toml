@@ -78,11 +78,23 @@ class = "sync"
 group = "styling"
 
 [[path]]
-match = "dev-mods/*/*"
+match = "@plugins/*"
 class = "sync"
 group = "plugins"
-note = "self-made, exists only on this machine"
+note = "self-made plugins and mods, from `dev-mods` or a local marketplace"
 executable = true
+
+[[path]]
+match = "dev-mods/*/*"
+class = "ask"
+group = "plugins"
+note = "a mod without a valid plugin.json"
+executable = true
+
+[[path]]
+match = "aisync-plugins"
+class = "never"
+note = "aisync writes this folder"
 
 [[path]]
 match = "hooks/*"

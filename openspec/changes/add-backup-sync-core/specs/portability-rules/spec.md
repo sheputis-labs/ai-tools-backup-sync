@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Stored decisions
-The system SHALL store each decision about a finding as a rule. A rule for a portable item SHALL go to the portable repository. A rule that holds account or machine data SHALL stay local or go to the private repository. It MUST NOT ask again for the same item and finding on another machine, unless the rule belongs to one machine.
+The system SHALL store each decision about a finding as a rule. A rule for a portable item SHALL go to the portable repository. A rule that holds account or machine data SHALL stay local or go to the private repository. It MUST NOT ask again for the same item and finding on another machine, unless the rule belongs to one machine. A decision about a secret, a marker, or a machine value SHALL belong to one machine.
 
 #### Scenario: Decision used on a second machine
 - **WHEN** the user resolved a path finding on the first machine
@@ -11,8 +11,19 @@ The system SHALL store each decision about a finding as a rule. A rule for a por
 - **WHEN** the content changes so that a stored rule no longer matches
 - **THEN** the system reports the finding again
 
+### Requirement: Limits of shared rules
+A rule from a repository or an archive MUST NOT make an item sync that is local or unknown by default, until the user confirms it on this machine. A pull SHALL count as this confirmation for an unknown item that it wrote after the user accepted the plan.
+
+#### Scenario: Rule for a private item
+- **WHEN** the repository holds a rule that gives `autoMode` the class `sync`, and this machine has its own `autoMode`
+- **THEN** a push leaves `autoMode` out, and `aisync resolve` asks the user
+
+#### Scenario: Setting that names a file
+- **WHEN** a pull brings a wallpaper setting that names a picture in the home folder
+- **THEN** no push sends the picture before the user picks a class for it
+
 ### Requirement: Path variables
-The system SHALL replace paths with named variables in the repository and SHALL put the value of the current machine back in live files. Each machine SHALL be able to set its own value for a user-defined variable.
+The system SHALL replace paths with named variables in the repository and SHALL put the value of the current machine back in live files. Each machine SHALL be able to set its own value for a user-defined variable. A value MUST NOT hold a character that a shell reads as a command. A shared value SHALL count only if it is a folder below the home folder.
 
 #### Scenario: Different project folders
 - **WHEN** `projects` is `~/Projects` on one machine and `D:/Code` on another
@@ -52,7 +63,7 @@ Each machine SHALL have zero or more roles. An item with a role limit SHALL go o
 - **THEN** the pull does not write the item, and `status` shows it as limited by role
 
 ### Requirement: Key maps
-The system SHALL store a confirmed key map for each tool and operating system. Without a map, a binding with an operating system finding SHALL sync only to machines with the same operating system.
+The system SHALL store a confirmed key map for each tool and operating system. Without a map, a binding that uses Cmd SHALL sync only to machines with macOS, and a pull on another system SHALL name it.
 
 #### Scenario: No confirmed map
 - **WHEN** a Linux machine pulls macOS bindings and no map exists

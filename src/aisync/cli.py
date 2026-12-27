@@ -3,12 +3,15 @@
 import argparse
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from . import __version__, secretcli
 from .analysis import Report, analyze
 from .archive import ArchiveError
+from .claude import marketplaces
 from .connect import Connector, InitStopped
 from .doctor import run_checks
 from .findings import SYSTEMS, Severity
@@ -16,7 +19,7 @@ from .github import GitHubError
 from .inventory import TOOLS, collect
 from .layers import LayerError
 from .machine import Machine
-from .markers import SHORTEST
+from .markers import OWN_WORDS, SHORTEST
 from .model import Item, SyncClass
 from .private import write_private
 from .repository import Repository, RepositoryError
@@ -25,10 +28,11 @@ from .secretcli import NoTerminal
 from .secretstore import SecretStore, SecretStoreError, system_keychain
 from .snapshots import SnapshotError
 from .state import StateError
-from .store import Profile, Store, StoreError
-from .sync import Engine, SyncError
+from .store import Store, StoreError, state_folder
+from .sync import Engine, SyncError, clean
 from .variables import VariableError
 from .vault import VaultError
+from .visibility import PublicList, address
 
 ERRORS = (
     StoreError,
@@ -75,11 +79,7 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--target", choices=(*SYSTEMS, "wsl"), help="check one operating system")
     for command in (inventory, check):
         command.add_argument("--json", action="store_true", help="print JSON")
-    add(
-        "status",
-        lambda args: _engine().status() or 0,
-        "show local, remote, and conflicting changes",
-    )
+    add("status", show_status, "show local, remote, and conflicting changes")
     diff = add("diff", show_diff, "show the changes in portable form")
     diff.add_argument("item", nargs="?", default="")
     for name, text in (
@@ -116,13 +116,26 @@ def _parser() -> argparse.ArgumentParser:
     classify.add_argument("cls", metavar="class", choices=[c.value for c in SyncClass])
     add("marker", run_marker, "add a term that must not leave this machine")
     secrets = add("secrets", run_secrets, "manage secret values and the vault")
-    secrets.add_argument("action", choices=("list", "fill", "backup", "change-password"))
+    actions = ("list", "fill", "backup", "change-password", "forget")
+    secrets.add_argument("action", choices=actions)
+    secrets.add_argument("name", nargs="?", default="", help="the secret to forget")
     add("doctor", doctor, "check the programs that aisync needs")
     return parser
 
 
-def _engine(private: bool = False, run: str = "") -> Engine:
+def _machine() -> Machine:
+    """This machine, with the marketplaces that were public at the last check."""
     machine = Machine.current()
+    return replace(machine, public=PublicList(state_folder(machine) / "marketplaces.json"))
+
+
+def _ask_hosts(machine: Machine) -> None:
+    """Ask the public hosts if the marketplaces are public. A failure changes nothing."""
+    machine.public.refresh(address(source) for source in marketplaces(machine).values())
+
+
+def _engine(private: bool = False, run: str = "") -> Engine:
+    machine = _machine()
     store = Store.open(machine)
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     options = {"run": run} if run else {}
@@ -157,6 +170,7 @@ def show_diff(args: argparse.Namespace) -> int:
 
 def run_sync(args: argparse.Namespace) -> int:
     left = 0
+    _ask_hosts(_machine())
     for engine in _engines():
         _title(engine)
         if args.action == "pull":
@@ -164,12 +178,14 @@ def run_sync(args: argparse.Namespace) -> int:
         else:
             result = engine.push(yes=args.yes, dry_run=args.dry_run)
         left += len(result.left)
+    if args.action == "pull" and not args.dry_run:
+        _ask_hosts(_machine())  # the pull can bring new marketplaces
     return 1 if left else 0
 
 
 def run_init(args: argparse.Namespace) -> int:
     _terminal("init")
-    machine = Machine.current()
+    machine = _machine()
     store = Store.open(machine)
     connector = Connector(machine, store)
     if args.read_only:
@@ -193,15 +209,23 @@ def _ask_roles(store: Store) -> None:
     if not known:
         return
     print(f"The private repository has items for these roles: {', '.join(known)}")
-    for role in input("Roles of this machine, with commas (empty for none): ").split(","):
-        if role.strip():
-            store.add_role(role.strip())
-    store.save()
+    text = input("Roles of this machine, with commas (empty for none): ")
+    roles = [role.strip() for role in text.split(",") if role.strip()]
+    if roles:
+        _change(lambda store: [store.add_role(role) for role in roles])
+
+
+def _change(action: Callable[[Store], object]) -> None:
+    """A push or a pull in another window saves the store at its end, so wait for it."""
+    with _engine().lock():
+        store = Store.open(_machine())
+        action(store)
+        store.save()
 
 
 def run_opt_in(args: argparse.Namespace) -> int:
     _terminal("opt-in")
-    machine = Machine.current()
+    machine = _machine()
     store = Store.open(machine)
     item = _find(machine, store, args.item)
     role = args.role or input("Only machines with this role get the item. Role: ").strip()
@@ -210,18 +234,16 @@ def run_opt_in(args: argparse.Namespace) -> int:
     if "private" not in store.connections:
         print("Account items need a second private repository. It does not exist yet.")
         Connector(machine, store).init("private")
-    store.opt_in(item, role)
-    store.save()
+    _change(lambda store: store.opt_in(item, role))
     print(f"{item.place} goes to the private repository, for the role {role}.")
     print("To send it, run: aisync push")
     return 0
 
 
 def run_role(args: argparse.Namespace) -> int:
-    store = Store.open(Machine.current())
     if args.name:
-        store.add_role(args.name)
-        store.save()
+        _change(lambda store: store.add_role(args.name))
+    store = Store.open(_machine())
     print("Roles of this machine: " + (", ".join(store.local.roles) or "none"))
     return 0
 
@@ -230,10 +252,12 @@ def run_export(args: argparse.Namespace) -> int:
     file = Path(args.file)
     if file.exists():
         raise StoreError(f"{file} exists already")
-    content = _engine().export(full=args.full, with_secrets=args.with_secrets)
+    _ask_hosts(_machine())
+    engine = _engine()
+    content = engine.export(full=args.full, with_secrets=args.with_secrets)
     write_private(file, content)
     print(f"{file}: {len(content)} bytes")
-    return 0
+    return 1 if engine.stopped else 0
 
 
 def run_restore(args: argparse.Namespace) -> int:
@@ -267,7 +291,7 @@ def doctor(_: argparse.Namespace) -> int:
 
 
 def show_inventory(args: argparse.Namespace) -> int:
-    machine = Machine.current()
+    machine = _machine()
     store = Store.open(machine)
     shown = {
         name: None if items is None else [i for i in store.apply(items) if args.all or _visible(i)]
@@ -288,22 +312,20 @@ def show_inventory(args: argparse.Namespace) -> int:
             if group:
                 print(f"  {cls} ({len(group)})")
             for item in group:
-                print(f"    {_label(item)}")
+                print(clean(f"    {_label(item)}"))
         print()
     return 0
 
 
 def show_check(args: argparse.Namespace) -> int:
-    machine = Machine.current()
+    machine = _machine()
+    _ask_hosts(machine)
     store = Store.open(machine)
     known = _secret_store(store).all()
     if args.target:
         report = analyze(machine, store, (args.target,), known=known)
     else:
-        folder = store.private / "machines"
-        profiles = [Profile.load(f) for f in sorted(folder.glob("*.toml"))]
-        profiles = [p for p in profiles if p.id != store.machine_id]
-        report = analyze(machine, store, SYSTEMS, profiles, known=known)
+        report = analyze(machine, store, SYSTEMS, store.profiles(), known=known)
     if args.json:
         print(json.dumps(_report_data(report), indent=2))
     else:
@@ -329,7 +351,7 @@ def _print_report(report: Report) -> None:
             print(f"{severity} ({len(group)})")
         for finding in group:
             systems = f" [{', '.join(finding.targets)}]" if finding.targets else ""
-            print(f"  {finding.place}\n    {finding.message}{systems}")
+            print(clean(f"  {finding.place}\n    {finding.message}{systems}"))
     print(
         f"{report.checked} items checked, {len(report.findings)} findings, "
         f"{len(report.accepted)} accepted, {len(report.undecided)} undecided, "
@@ -345,10 +367,13 @@ def run_resolve(_: argparse.Namespace) -> int:
     if not sys.stdin.isatty():
         print("aisync: resolve needs a terminal", file=sys.stderr)
         return 2
-    machine = Machine.current()
+    machine = _machine()
+    _ask_hosts(machine)
     print()
-    store = Store.open(machine)
-    _print_report(resolve(machine, store, secrets=_secret_store(store)))
+    with _engine().lock():
+        store = Store.open(machine)
+        report = resolve(machine, store, secrets=_secret_store(store))
+    _print_report(report)
     return 0
 
 
@@ -357,12 +382,16 @@ def _secret_store(store: Store) -> SecretStore:
 
 
 def run_secrets(args: argparse.Namespace) -> int:
-    machine = Machine.current()
+    machine = _machine()
     store = Store.open(machine)
     secrets = _secret_store(store)
     if args.action == "list":
         return secretcli.show(store, secrets)
     secretcli.require_terminal()
+    if args.action == "forget":
+        with _engine().lock():
+            search = partial(secretcli.holders, machine, store)
+            return secretcli.forget(secrets, args.name, places=search)
     if args.action == "fill":
         return 1 if secretcli.fill(store, secrets) else 0
     if args.action == "change-password":
@@ -376,24 +405,28 @@ def run_secrets(args: argparse.Namespace) -> int:
 
 
 def run_classify(args: argparse.Namespace) -> int:
-    machine = Machine.current()
-    store = Store.open(machine)
-    item = _find(machine, store, args.item)
-    store.choose(item, SyncClass(args.cls))
-    store.save()
+    machine = _machine()
+    with _engine().lock():
+        store = Store.open(machine)
+        item = _find(machine, store, args.item)
+        store.choose(item, SyncClass(args.cls))
+        store.save()
     print(f"{item.place}: {args.cls}")
     return 0
 
 
 def run_marker(_: argparse.Namespace) -> int:
     """The term comes from a prompt, so that it does not stay in the shell history."""
-    store = Store.open(Machine.current())
     term = input("Term, for example a client name: ").strip()
     if len(term) < SHORTEST:
         raise StoreError(f"a term needs at least {SHORTEST} characters")
-    if term.lower() not in (m.lower() for m in store.markers):
-        store.markers.append(term)
-        store.save()
+    if term.lower() in OWN_WORDS:
+        raise StoreError("each repository of aisync holds this word, so it cannot be a term")
+    with _engine().lock():
+        store = Store.open(_machine())
+        if term.lower() not in (m.lower() for m in store.markers):
+            store.markers.append(term)
+            store.save()
     print(f"{len(store.markers)} of your own terms are stored on this machine")
     return 0
 

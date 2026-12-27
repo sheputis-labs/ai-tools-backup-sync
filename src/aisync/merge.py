@@ -3,22 +3,26 @@
 import json
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .state import MISSING, Address, Blob, State, equal, is_data
+from .programs import required
+from .state import MISSING, Address, Blob, State, covers, equal, is_data
 
 _RULE_LISTS = {"allow", "deny", "ask", "additionalDirectories"}
 
 
 @dataclass(frozen=True)
 class Conflict:
+    """For a folder, the address is the unit, and the three values are not in use."""
+
     address: Address
     base: Any = field(repr=False)
     local: Any = field(repr=False)
     remote: Any = field(repr=False)
+    folder: bool = False
 
 
 @dataclass
@@ -27,6 +31,22 @@ class Merged:
     incoming: list[Address] = field(default_factory=list)  # the live side needs a change
     outgoing: list[Address] = field(default_factory=list)  # the repository needs a change
     conflicts: list[Conflict] = field(default_factory=list)
+
+
+def whole_folders(
+    merged: Merged, base: State, sides: dict[str, State], keep: str, unit_of: Callable
+) -> None:
+    """Two different skills can have the same name. Without a common version, their files
+    must not mix, so the complete folder is one conflict."""
+    found = {unit_of(c.address): None for c in merged.conflicts if unit_of(c.address) != c.address}
+    for unit in found:
+        if unit[1] or any(True for _ in base.under(unit)):
+            continue
+        merged.state.take(sides[keep], unit)
+        merged.incoming = [a for a in merged.incoming if not covers(unit, a)]
+        merged.outgoing = [a for a in merged.outgoing if not covers(unit, a)]
+        merged.conflicts = [c for c in merged.conflicts if not covers(unit, c.address)]
+        merged.conflicts.append(Conflict(unit, MISSING, MISSING, MISSING, folder=True))
 
 
 def is_set(address: Address) -> bool:
@@ -135,7 +155,7 @@ def merge_text(base: str, local: str, remote: str) -> tuple[str, bool]:
         labels = [
             part for name in ("this machine", "last sync", "repository") for part in ("-L", name)
         ]
-        command = ["git", "merge-file", "-p", *labels, *names]
+        command = [required("git"), "merge-file", "-p", *labels, *names]
         result = subprocess.run(command, capture_output=True, timeout=60, check=False, cwd=folder)
     if not 0 <= result.returncode < 128:
         return local, False

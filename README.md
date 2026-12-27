@@ -2,7 +2,7 @@
 
 This project is a tool that backs up the user-level configuration of AI coding tools and keeps it in sync between machines. The first tools are Claude Code and Herdr. Codex and Cursor follow later. It runs on macOS, Windows, and Linux.
 
-The tool moves instructions, skills, plugins, styling, key bindings, and settings. Items that belong to an account, an employer, or a client stay on the machine by default. A guest mode sets up a workstation at another company, with no way to push from it.
+The tool moves instructions, skills, plugins, styling, key bindings, and settings. Items that belong to an account, an employer, or a client stay on the machine by default. A guest mode for a workstation at another company, with no way to push from it, is the next step.
 
 The project is at an early stage. Install it with [uv](https://docs.astral.sh/uv/). It also needs `git`, [gh](https://cli.github.com), and [gitleaks](https://github.com/gitleaks/gitleaks):
 

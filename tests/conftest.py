@@ -7,6 +7,7 @@ import keyring
 import pytest
 from keyring.backends import fail
 
+from aisync import visibility
 from aisync.herdr import fnv1a
 from aisync.machine import Machine
 
@@ -25,6 +26,12 @@ SECRETS = [
 def no_real_keychain():
     """No test can read or change the keychain of the developer."""
     keyring.set_keyring(fail.Keyring())
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """No test asks a real host if a marketplace is public."""
+    monkeypatch.setattr(visibility, "ask_host", lambda url: None)
 
 
 def write(path: Path, content: str | dict) -> Path:

@@ -1,18 +1,26 @@
 """The `aisync secrets` commands. Each value comes from a hidden prompt in a terminal."""
 
 import getpass
+import json
 import sys
 import warnings
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 from . import vault as vaults
+from .content import pieces
+from .inventory import collect
+from .machine import Machine
+from .model import SyncClass
+from .private import write_private
 from .secrets import needed
 from .secretstore import SecretStore
 from .store import Store
 from .vault import Entry, Vault, VaultError
 
 Ask = Callable[[str], str]
+WANTED = "wanted-secrets.json"  # names and places, never values
 
 
 class NoTerminal(RuntimeError):
@@ -42,6 +50,8 @@ def vault_file(store: Store) -> Path:
 def needed_names(store: Store) -> dict[str, list[str]]:
     """Secrets that the stored configuration needs, with the files that need them."""
     result: dict[str, list[str]] = {}
+    with suppress(OSError, ValueError):  # an archive has no copy on this machine
+        result = json.loads((store.folder / WANTED).read_text("utf-8"))
     for folder in (store.portable, store.private):
         for file in sorted(folder.rglob("*")) if folder.is_dir() else []:
             place = file.relative_to(folder)
@@ -50,6 +60,18 @@ def needed_names(store: Store) -> dict[str, list[str]]:
             for name in needed(file.read_text("utf-8", errors="ignore")):
                 result.setdefault(name, []).append(place.as_posix())
     return result
+
+
+def remember_missing(store: Store, secrets: SecretStore, need: dict[str, list[str]]) -> None:
+    """Keep the names that a pull or a restore did not get, for `aisync secrets fill`."""
+    file, known = store.folder / WANTED, {}
+    with suppress(OSError, ValueError):
+        known = json.loads(file.read_text("utf-8"))
+    wanted = {n: p for n, p in (known | need).items() if secrets.get(n) is None}
+    if wanted:
+        write_private(file, json.dumps(wanted, indent=1).encode())
+    else:
+        file.unlink(missing_ok=True)
 
 
 def show(store: Store, secrets: SecretStore, say=print) -> int:
@@ -64,6 +86,41 @@ def show(store: Store, secrets: SecretStore, say=print) -> int:
         say(f"{name}  [{place}]  {purpose}")
     state = "exists" if vault_file(store).is_file() else "does not exist"
     say(f"The vault {state}.")
+    return 0
+
+
+def holders(machine: Machine, store: Store, value: str) -> list[str]:
+    """The items that a push sends and that hold this value."""
+    items = [i for group in collect(machine).values() for i in store.apply(group or [])]
+    sent = (i for i in items if i.cls is SyncClass.SYNC and not i.error)
+    return [i.place for i in sent if any(value in p.text for p in pieces(machine, i))]
+
+
+def forget(
+    secrets: SecretStore,
+    name: str,
+    ask: Callable[[str], str] = input,
+    say=print,
+    places: Callable[[str], list[str]] = lambda value: [],
+) -> int:
+    """Remove a value that is no secret, or that this machine does not need."""
+    if name not in secrets.purposes and name not in secrets.in_file:
+        say("There is no secret with this name. For the names, run: aisync secrets list")
+        return 1
+    value = secrets.get(name)
+    if value is None:
+        say("The keychain does not give the value, so aisync cannot search for it in your files.")
+    elif found := places(value):
+        say("These items hold the value. Without the stored value, the next push can send it as")
+        say("plain text:")
+        for place in found:
+            say(f"  {place}")
+        say("If the value is a secret, answer n, and remove it from these items first.")
+    if ask(f"Remove the stored value of {name} from this machine? [y/N] ").strip().lower() != "y":
+        return 1
+    secrets.delete(name)
+    say("The value is gone. Your configuration keeps it. For a value that is no secret, accept")
+    say("it with: aisync resolve")
     return 0
 
 
@@ -104,6 +161,7 @@ def fill(
         if value:
             _put(secrets, name, value, purpose, say)
             missing.remove(name)
+    remember_missing(store, secrets, need)
     if missing:
         say(f"\nStill missing: {', '.join(missing)}")
         say("The items that need them stay as they are. To continue: aisync secrets fill")
@@ -155,13 +213,13 @@ def backup(
 
 
 def new_password(ask: Ask = hidden, confirm: Ask = input, say=print) -> str:
-    if confirm("Generate a passphrase of 6 words? [Y/n] ").strip().lower() != "n":
-        password = vaults.generate_password()
-        say(f"\n  {password}\n\nWrite it down or put it in your password manager.")
-        while ask("Enter it to confirm: ") != password:
-            say("This is not the same.")
-        return password
     while True:
+        if confirm("Generate a passphrase of 6 words? [Y/n] ").strip().lower() != "n":
+            password = vaults.generate_password()
+            say(f"\n  {password}\n\nWrite it down or put it in your password manager.")
+            while ask("Enter it to confirm: ") != password:
+                say("This is not the same.")
+            return password
         password = ask("New Master Password: ")
         problem = vaults.password_problem(password)
         if problem:

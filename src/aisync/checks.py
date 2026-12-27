@@ -6,7 +6,8 @@ from collections.abc import Iterable, Iterator, Mapping
 
 from .content import Piece
 from .findings import Finding, Severity
-from .model import Item
+from .fonts import named_fonts
+from .model import Item, SyncClass
 from .shell import (
     DIALECT,
     LINUX_ONLY,
@@ -14,15 +15,19 @@ from .shell import (
     SHELLS,
     WINDOWS_ONLY,
     command_programs,
+    file_programs,
+    front_matter_needs,
     script_programs,
     without_comments,
 )
 from .variables import without_tokens
+from .visibility import private_host
 
 BLOCK, WARN, INFO = Severity.BLOCK, Severity.WARN, Severity.INFO
 NOT_MAC, NOT_LINUX, NOT_WINDOWS = ("linux", "windows"), ("macos", "windows"), ("macos", "linux")
 _REST = r"[^\s\"'`<>|;,)\]}\N{REPLACEMENT CHARACTER}]*"
 _START = r"(?<![\w.~\N{REPLACEMENT CHARACTER}/\\-])"
+BUNDLED_FONTS = {"JetBrains Mono", "Geist Mono", "Geist"}  # part of the Herdr app
 _EXAMPLE_USERS = {"you", "user", "username", "me", "name", "yourname", "example", "runner"}
 _PATHS = (
     ("home", re.compile(rf"{_START}(?:/Users|/home)/(?P<user>[\w.@-]+){_REST}")),
@@ -34,6 +39,8 @@ _PATHS = (
     ("temp", re.compile(rf"{_START}/tmp(?![\w-]){_REST}")),  # noqa: S108
     ("mount", re.compile(rf"{_START}/(?:Volumes|mnt|media)/{_REST}")),
     ("windows", re.compile(rf"{_START}[A-Za-z]:[\\/](?![\\/])[\w.]{_REST}")),
+    ("other", re.compile(rf"{_START}/(?:opt|srv|data)/[\w.]{_REST}")),
+    ("etc", re.compile(rf"{_START}/etc/[\w.]{_REST}")),
 )
 _PATH_TEXT = {
     "home": ("is in the home folder of another user", (), WARN),
@@ -42,6 +49,8 @@ _PATH_TEXT = {
     "temp": ("is a temp folder that differs between systems", ("windows",), WARN),
     "mount": ("is a mounted drive", (), WARN),
     "windows": ("is a Windows path", NOT_WINDOWS, WARN),
+    "other": ("is a folder that another machine can lack", (), WARN),
+    "etc": ("does not exist on Windows", ("windows",), WARN),
 }
 _LOOPBACK = re.compile(r"(?<![\w.])(?:127\.0\.0\.1|localhost|\[::1\])(?![\w.-])")
 _PRIVATE_IP = re.compile(
@@ -50,6 +59,12 @@ _PRIVATE_IP = re.compile(
 _DEVICE = re.compile(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b", re.I)
 _BAD_NAME = re.compile(r'[<>:"|?*\\\x00-\x1f]|[ .]$')
 _RESERVED = re.compile(r"(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?", re.I)
+
+
+MEDIA = {
+    *(".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff", ".avif", ".icns"),
+    *(".mp3", ".wav", ".ogg", ".m4a", ".aiff", ".aif", ".caf", ".flac", ".mp4", ".mov", ".webm"),
+}
 
 
 def _line(text: str, position: int) -> int:
@@ -84,7 +99,8 @@ def paths(piece: Piece, portable: str) -> Iterator[Finding]:
                 severity = INFO
             where = _at(piece, match.start())
             message = f"{path} {reason}"
-            proposal = "machine" if kind in ("application", "brew", "mount") else "literal"
+            proposal = "machine" if kind in ("application", "brew") else "variable"
+            proposal = "literal" if kind in ("temp", "etc") else proposal
             yield Finding(
                 "path",
                 severity,
@@ -123,6 +139,21 @@ def machine_values(piece: Piece, portable: str, hostname: str) -> Iterator[Findi
             )
 
 
+def private_hosts(piece: Piece) -> Iterator[Finding]:
+    """A command that names a host of one network, for example of an employer."""
+    if piece.item.file != "claude/settings.json" or not piece.structured:
+        return
+    if match := private_host(piece.text):
+        where = _at(piece, match.start())
+        text = "names a host that only one network knows"
+        yield Finding(
+            *("private-host", WARN, piece.item, text, match[0].lower()),
+            **where,
+            proposal="account",
+            private=True,
+        )
+
+
 def markers(
     piece: Piece, portable: str, pattern: re.Pattern[str] | None, kinds: Mapping[str, str]
 ) -> Iterator[Finding]:
@@ -135,16 +166,46 @@ def markers(
         if (term, where.get("line")) in seen:
             continue
         seen.add((term, where.get("line")))
+        # The evidence is the complete line, so another line with the term is a new finding.
+        start, end = text.rfind("\n", 0, match.start()) + 1, text.find("\n", match.end())
         yield Finding(
             "marker",
             BLOCK,
             piece.item,
             f"holds a marker: {kinds[term]}",
-            term,
+            f"{term}\n{text[start : end if end >= 0 else None].strip().lower()}",
             **where,
             proposal="account",
             private=True,
         )
+
+
+def marker_names(
+    item: Item,
+    names: Iterable[tuple[str, str]],
+    pattern: re.Pattern[str] | None,
+    kinds: Mapping[str, str],
+) -> Iterator[Finding]:
+    """A name of a file, a server, or a link target goes to the repository too."""
+    for where, name in names if pattern else ():
+        match = pattern.search(re.sub(r"[_\W]+", " ", name)) or pattern.search(name)
+        if match:
+            text = f"has a marker in a name: {kinds[match[0].lower()]}"
+            yield Finding(
+                *("marker", BLOCK, item, text, f"name {name.lower()}", where),
+                proposal="account",
+                private=True,
+            )
+
+
+def encoding(piece: Piece) -> Iterator[Finding]:
+    if piece.binary:
+        if not piece.file.lower().endswith(tuple(MEDIA)):
+            text = "is a binary file, so aisync cannot search it for secrets"
+            yield Finding("encoding", WARN, piece.item, text, piece.file, piece.file)
+    elif piece.raw:
+        text = "is not UTF-8 text, so its paths and secrets cannot change for another machine"
+        yield Finding("encoding", WARN, piece.item, text, piece.file, piece.file)
 
 
 def scripts(piece: Piece) -> Iterator[Finding]:
@@ -162,6 +223,9 @@ def scripts(piece: Piece) -> Iterator[Finding]:
             "crlf",
             **where,
         )
+    if not name.endswith((".ps1", ".bat", ".cmd")) and not piece.shell:
+        yield from _system_programs(piece.item, file_programs(name, piece.text), where)
+        return
     if name.endswith((".ps1", ".bat", ".cmd")):
         if not name.endswith(".ps1"):
             yield Finding(
@@ -172,7 +236,7 @@ def scripts(piece: Piece) -> Iterator[Finding]:
                 name,
                 **where,
                 targets=NOT_WINDOWS,
-                proposal="layer",
+                proposal="limit",
             )
         return
     text = without_comments(piece.text)
@@ -192,7 +256,7 @@ def commands(item: Item, lines: Iterable[str]) -> Iterator[Finding]:
                 f"runs {shells[0]}, and Windows needs Git Bash for it",
                 shells[0],
                 targets=("windows",),
-                proposal="layer",
+                proposal="limit",
             )
         if item.key[0] == "mcpServers" and programs & {"npx", "npm", "pnpm", "yarn"}:
             yield Finding(
@@ -202,7 +266,7 @@ def commands(item: Item, lines: Iterable[str]) -> Iterator[Finding]:
                 "npx can need `cmd /c` on Windows",
                 "npx",
                 targets=("windows",),
-                proposal="layer",
+                proposal="limit",
             )
         yield from _dialect(item, command, {})
         yield from _system_programs(item, programs, {})
@@ -220,7 +284,7 @@ def _dialect(item: Item, text: str, where: dict) -> Iterator[Finding]:
                 name,
                 **where,
                 targets=targets,
-                proposal="layer",
+                proposal="limit",
             )
 
 
@@ -240,7 +304,7 @@ def _system_programs(item: Item, programs: set[str], where: dict) -> Iterator[Fi
                 name,
                 **where,
                 targets=targets,
-                proposal="layer",
+                proposal="limit",
             )
 
 
@@ -248,9 +312,77 @@ def programs_of(item: Item, item_pieces: Iterable[Piece], lines: Iterable[str]) 
     """Programs that a target must have. Programs of one system have their own finding."""
     found = set().union(*(command_programs(c) for c in lines)) - SHELLS
     for piece in item_pieces:
-        if piece.script and not piece.file.lower().endswith((".ps1", ".bat", ".cmd")):
-            found |= script_programs(piece.text)
+        if not piece.key:
+            found |= file_programs(piece.name, piece.text) | front_matter(piece)[0]
     return found - MAC_ONLY - LINUX_ONLY - WINDOWS_ONLY
+
+
+def front_matter(piece: Piece) -> tuple[set[str], set[str]]:
+    """Programs and MCP servers that a skill, an agent, or a command names."""
+    folders = ("skills/", "agents/", "commands/")
+    if piece.key or not piece.name.endswith(".md") or not piece.item.path.startswith(folders):
+        return set(), set()
+    return front_matter_needs(piece.text)
+
+
+def server_id(name: str) -> str:
+    """Claude Code replaces other characters in the name of a tool."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", name)
+
+
+def servers(item: Item, item_pieces: Iterable[Piece], known: Mapping[str, Item]) -> list[Finding]:
+    """`known` holds the MCP servers of this machine."""
+    found = []
+    for name in sorted(set().union(*(front_matter(p)[1] for p in item_pieces))):
+        server = known.get(name)
+        if server is None:
+            text = f"names the MCP server {name}, which this machine does not have"
+        elif server.cls is not SyncClass.SYNC:
+            text = f"names the MCP server {name}, which stays on this machine"
+        else:
+            continue
+        found.append(Finding("mcp-server", WARN, item, text, name, proposal="opt-in", private=True))
+    return found
+
+
+def fonts(item: Item, data: object, available: set[str] | None, system: str) -> list[Finding]:
+    names = sorted(named_fonts(data) - BUNDLED_FONTS)
+    found = []
+    for name in names:
+        if available is not None and name.lower() not in available:
+            text = f"this machine does not have the font {name}"
+            found.append(
+                Finding(
+                    *("font", WARN, item, text, name),
+                    targets=(system,),
+                    proposal="install",
+                    private=True,
+                )
+            )
+        text = f"needs the font {name} on each machine. Font files do not sync"
+        found.append(Finding("font", INFO, item, text, name, proposal="install"))
+    return found
+
+
+def left_out(item: Item, links: list[str], font_files: list[str]) -> Iterator[Finding]:
+    if links:
+        text = f"holds links that do not sync: {', '.join(links[:5])}"
+        yield Finding("link", WARN, item, text, " ".join(links), proposal="literal")
+    if font_files:
+        text = f"holds {len(font_files)} font files, which do not sync"
+        yield Finding("font", INFO, item, text, " ".join(font_files), proposal="install")
+
+
+def plugin(item: Item, lines: Iterable[str], options: list[str]) -> Iterator[Finding]:
+    """Findings for an installed plugin that comes from a marketplace."""
+    programs = set().union(*(command_programs(c) for c in lines))
+    yield from _system_programs(item, programs, {})
+    if options:
+        text = (
+            f"has options that Claude Code keeps in its own store: {', '.join(options)}. "
+            f"On each other machine, run: claude plugin configure {item.key[1]}"
+        )
+        yield Finding("plugin-option", INFO, item, text, " ".join(options), proposal="literal")
 
 
 def bad_name(name: str) -> bool:

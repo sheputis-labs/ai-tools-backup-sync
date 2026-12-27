@@ -3,6 +3,10 @@
 ### Requirement: Secret detection
 The system SHALL scan each item for secrets before it writes to the repository or to an archive. It SHALL use gitleaks, secret key names, and the `env` and `headers` values of MCP servers. If gitleaks is not available, the push MUST stop.
 
+#### Scenario: One value for two secrets
+- **WHEN** a machine has the same value for two secrets that have different values on another machine, and it pushes another change
+- **THEN** each place in the repository keeps the name of its own secret
+
 #### Scenario: Token in an MCP server
 - **WHEN** an MCP server has an `Authorization` header with a token
 - **THEN** the repository gets a placeholder and not the token
@@ -22,8 +26,16 @@ The system SHALL replace each secret with a named placeholder. It SHALL keep the
 - **WHEN** the user replaces a token in the live file
 - **THEN** the next push updates the local value and the placeholder stays the same
 
+#### Scenario: Stored value that is no secret
+- **WHEN** a stored value is also the name of a file, so that the last check of a push stops
+- **THEN** the message names the secret and the command `aisync secrets forget`, which removes the value from this machine
+
+#### Scenario: Forgotten value in an item
+- **WHEN** the user runs `aisync secrets forget NAME` and an item that syncs holds the value
+- **THEN** the command names the item, and tells the user that the next push can send the value as plain text, before it asks
+
 ### Requirement: Prompt for missing values
-During a pull or restore, the system SHALL ask for each secret that has no local value and no vault value. The prompt SHALL show the name, the purpose, and the items that need it. The input MUST be hidden. The user SHALL be able to skip a value.
+During a pull or restore, the system SHALL ask for each secret that has no local value and no vault value. The prompt SHALL show the name and the items that need it, and the purpose if this machine knows it. The input MUST be hidden. The user SHALL be able to skip a value.
 
 #### Scenario: New machine without a vault
 - **WHEN** a restore needs 2 secrets and no vault exists
@@ -82,7 +94,7 @@ If the vault changed on two machines, the system SHALL decrypt both versions aft
 - **THEN** the merged vault holds both
 
 ### Requirement: Sign-in credentials stay out
-The system MUST NOT put sign-in credentials of a tool in the repository, the vault, or an archive. After a pull, it SHALL list the tools that need a sign-in.
+The system MUST NOT put sign-in credentials of a tool in the repository, the vault, or an archive. After the first pull and after a restore, it SHALL list the tools that need a sign-in.
 
 #### Scenario: Claude Code sign-in
 - **WHEN** the user restores on a new machine
