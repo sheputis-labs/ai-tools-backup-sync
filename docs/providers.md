@@ -165,7 +165,7 @@ This applies to all three tools.
 - A pull and a restore take missing values from the vault first, and then ask for the others with hidden input. You can skip a value. The items that need it then stay as they are.
 - `aisync secrets forget NAME` removes a stored value from this machine, for example a value that is no secret. It first names the items that hold the value, because the next push can send them as plain text.
 - `aisync secrets fill` asks for the values that are still missing, also after a restore from an archive.
-- `aisync secrets backup` writes an encrypted vault for your private repository. Your Master Password opens it, and nobody can recover that password. The public `age` program opens the vault too.
+- `aisync secrets backup` writes an encrypted vault for your private repository. Your Master Password opens it, and nobody can recover that password. The public `age` program opens the vault too. On a very slow or busy computer, the tool cannot open the vault, and says so.
 - Sign-in credentials never go to the repository or the vault.
 
 ## Claude Code
