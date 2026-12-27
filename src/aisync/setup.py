@@ -57,12 +57,25 @@ class Setup:
         dry_run: bool = False,
         only: Sequence[str] = (),
     ) -> Result:
+        """A dry run on a new machine leaves no state behind."""
+        folder = self.engine.store.folder
+        new = dry_run and not folder.exists()
+        try:
+            return self._run(source, guest=guest, yes=yes, dry_run=dry_run, only=only)
+        finally:
+            if new:
+                remove_folder(folder)
+
+    def _run(
+        self, source: Source, *, guest: bool, yes: bool, dry_run: bool, only: Sequence[str]
+    ) -> Result:
         store, say = self.engine.store, self.engine.say
         self.engine.guided = True
         options = {"yes": yes, "dry_run": dry_run, "only": only}
         connected = store.connections.get("portable")
         if connected:
-            if not guest and source.name and source.name == connected.name:
+            same = source.name == connected.name if source.name else source.url == connected.url
+            if not guest and source.file is None and same:
                 return self._end(self.engine, self.engine.pull(**options), dry_run)
             raise InitStopped(
                 "this machine is connected to a repository already. Use aisync pull or aisync "

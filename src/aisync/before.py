@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from .documents import DocumentError, parse
+from .entries import carry
 from .private import write_private
 from .snapshots import SnapshotError, fingerprint_of, top_values
-from .state import MISSING, copy, equal
+from .state import equal
 
 FOLDER = "before"
 
@@ -171,36 +172,16 @@ class Before:
             return
         if entry.get("names"):
             ours = self.values(entry, "new")
-            _carry(ours, before, after)
+            carry(ours, before, after)
             self._keep(name, json.dumps(ours).encode())
         else:
             try:
                 document = parse(self.content(name).decode("utf-8-sig"), path.suffix[1:])
             except DocumentError:
                 return  # not a table, so `aisync remove` asks about the complete file
-            _carry(document.data, before, after)
+            carry(document.data, before, after)
             self._keep(name, document.dump().encode())
 
     def values(self, entry: Mapping[str, Any], side: str) -> dict:
         """The top-level keys of a file that also holds account data."""
         return json.loads(self.content(f"{entry['number']}.{side}"))
-
-
-def _carry(ours: Any, before: Mapping, after: Mapping) -> None:
-    """Make the change between two tables in a third table."""
-    for name in dict.fromkeys((*before, *after)):
-        old, new, value = (t.get(name, MISSING) for t in (before, after, ours))
-        if equal(old, new):
-            continue
-        if new is MISSING:
-            ours.pop(name, None)
-        elif isinstance(new, Mapping) and isinstance(value, Mapping):
-            _carry(value, old if isinstance(old, Mapping) else {}, new)
-        elif isinstance(new, Mapping) and isinstance(old, Mapping):
-            ours[name] = {}
-            _carry(ours[name], old, new)
-        elif all(isinstance(v, list) for v in (old, new)):
-            kept = [v for v in value if v in new] if isinstance(value, list) else []
-            ours[name] = [*kept, *(copy(v) for v in new if v not in old and v not in kept)]
-        else:
-            ours[name] = copy(new)
