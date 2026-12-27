@@ -15,8 +15,8 @@ from .store import SYNCED, Connection, Store, StoreError, rules_kind
 NAMES = {"portable": "ai-tools-config", "private": "ai-tools-config-private"}
 # `ssh://git@host` holds a short name only, and that is fine. A password can have a slash.
 _PASSWORD = re.compile(
-    r"https?://[^/]*@|[a-z][\w+.-]*://[^/@]*:(?:[^/]*|(?!\d+(?:/|$)).*)@|(?:ssh://)?[\w-]{20,}@"
-    r"|[a-z][\w+.-]*://.*[?#]",
+    r"https?://[^/]*@|[a-z][\w+.-]*://[^/@]*:(?:[^/]*|(?!\d+(?:/|$)).*)@|(?:ssh://)?[\w-]{24,}@"
+    r"|(?!file:)[a-z][\w+.-]*://.*[?#;]",
     re.I,
 )
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")

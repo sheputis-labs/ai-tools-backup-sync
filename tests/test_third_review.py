@@ -132,6 +132,8 @@ def test_plain_variables_stay_plain(box):  # noqa: F811
         "SSH_KEY": "~/.ssh/id_x",
         "BYPASS": "some-host",
         "PASS_THROUGH": "all",
+        "PASS_RATE": "0.95",
+        "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "3600000",
         "MAX_THINKING_TOKENS": "31999",
         "AWS_REGION": "us-east-1",
     }
@@ -151,7 +153,9 @@ def test_secrets_in_the_options_of_a_plugin(box, origin):  # noqa: F811
         "room": "marked-by-the-plugin",
         "db_pins": ["marked-in-a-list"],
     }
-    plain = {"toggle_key": "ctrl+k", "nextKey": "F5", "place": "here", "sizeKey": "~/x"}
+    keys = {"toggle_key": "ctrl+k", "nextKey": "F5", "up_key": "PageUp", "first_key": "g g"}
+    words = {"place": "here", "sizeKey": "~/x", "sort_key": "name", "version_pin": "1.2.3"}
+    plain = keys | words | {"pin_mode": "x", "auto_login": "never", "maxTokens": "1000000"}
     folder = one.home / ".claude/plugins/cache/tools/a/1"
     options = {n: {"type": "string", "sensitive": True} for n in ("room", "db_pins")}
     one.write(
@@ -171,6 +175,50 @@ def test_secrets_in_the_options_of_a_plugin(box, origin):  # noqa: F811
     texts = b"\n".join(tree(origin).values())
     for value in (*list(secret.values())[:-1], "marked-in-a-list"):
         assert value.encode() not in texts
+
+
+def test_an_option_stays_secret_without_the_files_of_its_plugin(box, origin):  # noqa: F811
+    """Claude Code downloads a plugin at its next start, so a push can come before that."""
+    one, other = box("one"), box("two")
+    for machine in (one, other):
+        machine.machine = replace(machine.machine, public=lambda _: True)
+    folder = one.home / ".claude/plugins/cache/tools/a/1"
+    options = {n: {"type": "string", "sensitive": True} for n in ("room", "door")}
+    manifest = ".claude/plugins/cache/tools/a/1/.claude-plugin/plugin.json"
+    one.write(manifest, {"name": "a", "userConfig": options})
+    installs = {"a@tools": [{"scope": "user", "installPath": folder.as_posix()}]}
+    one.write(".claude/plugins/installed_plugins.json", {"version": 2, "plugins": installs})
+    values = {"room": "blu3x", "door": "r3dzz", "place": "here"}
+    one.settings(
+        extraKnownMarketplaces={"tools": {"source": {"source": "github", "repo": "x/tools"}}},
+        enabledPlugins={"a@tools": True},
+        pluginConfigs={"a@tools": {"options": values}},
+    )
+    one.push()
+    before = tree(origin)["base/claude/settings.json"]
+    assert b"blu3x" not in before and b"here" in before
+
+    # The other machine has one value for both secrets, and no files of the plugin.
+    other.answers = {"hidden": "skyy1"}
+    other.pull()
+    settings = other.json(".claude/settings.json")
+    assert settings["pluginConfigs"]["a@tools"]["options"] == values | {
+        "room": "skyy1",
+        "door": "skyy1",
+    }
+    other.write(".claude/CLAUDE.md", "A new file\n")
+    other.push()
+    assert tree(origin)["base/claude/settings.json"] == before
+    settings["pluginConfigs"]["a@tools"]["options"]["room"] = "skyy1line"
+    other.settings(**settings)
+    other.push()
+    (one.home / manifest).unlink()
+    one.pull()
+    one.write(".claude/CLAUDE.md", "A newer file\n")
+    one.push()
+    assert one.json(".claude/settings.json")["pluginConfigs"]["a@tools"]["options"] == values
+    texts = history(origin)
+    assert not [w for w in ("blu3x", "skyy1", "r3dzz") if w.encode() in texts]
 
 
 # M3: a complete file of settings, for example a theme.
@@ -287,6 +335,7 @@ def test_a_push_names_the_private_host(box):  # noqa: F811
         " https://me:FAKE@example.com/x",
         "https://example.com/x?access_token=FAKE",
         "https://example.com/x#FAKE",
+        "https://example.com/x;token=FAKE",
         "ssh://FAKE_token_with_many_characters@example.com/x",
     ],
 )
@@ -304,7 +353,8 @@ def test_an_address_with_a_password(box, url):  # noqa: F811
         "ssh://git@example.com:2222/x/y.git",
         "git@example.com:x/y.git",
         "https://example.com:8443/@me/y.git",
-        "file:///srv/y.git",
+        "file:///srv/c#/y.git",
+        "ssh://APKAEXAMPLEKEYID4711@example.com/x",
     ],
 )
 def test_an_address_without_a_password(url):
