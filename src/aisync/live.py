@@ -493,6 +493,7 @@ def execute(write: Write, snapshot: Snapshot, copies: dict[str, str], before: Be
         now = fingerprint_of(path)
         before.record(path, write.shared, now)
         snapshot.record(path, write.shared, now)
+        snapshot.keep_ours(*before.known(path))
         made = [p for p in (path.parent, *path.parent.parents) if not p.exists()]
         if write.build is None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -507,8 +508,10 @@ def execute(write: Write, snapshot: Snapshot, copies: dict[str, str], before: Be
         snapshot.done(path, fingerprint_of(path), made)
         before.wrote(path, fingerprint_of(path), made)
     except PermissionError:
+        before.failed(path)
         raise WriteError("no access, or another program has the file open") from None
     except OSError as error:
+        before.failed(path)
         raise WriteError(f"cannot write the file: {error.strerror}") from None
 
 

@@ -61,9 +61,11 @@ class Before:
         """
         self.look(path)
         entry = self.files.get(str(path))
-        if entry is None:
-            number = len(self.files)
-            entry = {"number": number, "kind": "absent", "was": was, "after": None, "made": []}
+        if entry is None or (entry["after"] is None and not entry.get("edited")):
+            # Nothing from aisync is in the file: no write, or a write that failed or was undone.
+            number = entry["number"] if entry else len(self.files)
+            made = entry["made"] if entry else []
+            entry = {"number": number, "kind": "absent", "was": was, "after": None, "made": made}
             if path.is_symlink():
                 entry |= {"kind": "link", "link": os.readlink(path)}
             elif path.is_file():
@@ -81,6 +83,7 @@ class Before:
                 ours = self.values(entry, "new") | more
                 self._keep(f"{entry['number']}.new", json.dumps(ours).encode())
             known += new
+        entry["writing"] = was  # until the write is complete
         self._live[str(path)] = self._table(path, entry)
         self.save()
 
@@ -90,7 +93,12 @@ class Before:
         `aisync remove` must not take such a change for content of aisync.
         """
         entry = self.files.get(str(path))
-        if entry is None or entry["after"] is None:
+        if entry is None:
+            return
+        if entry["after"] is None:
+            # After a crash, nobody knows if the content is from aisync or from the user.
+            if entry.get("writing") not in (None, fingerprint_of(path)):
+                entry["edited"] = True
             return
         table = self._live[str(path)] = self._table(path, entry)
         if entry.get("names"):
@@ -111,10 +119,11 @@ class Before:
             return None
 
     def wrote(self, path: Path, after: str, made: Iterable[Path] = ()) -> None:
-        """After a write, or after an undo."""
+        """After a write."""
         entry = self.files.get(str(path))
         if entry is None:
             return
+        entry.pop("writing", None)
         entry["after"] = after
         entry["made"] += [str(p) for p in made if str(p) not in entry["made"]]
         if entry.get("edited"):
@@ -124,6 +133,34 @@ class Before:
             if entry.get("names"):
                 content = json.dumps(top_values(content, entry["names"])).encode()
             self._keep(f"{entry['number']}.new", content)
+        self.save()
+
+    def failed(self, path: Path) -> None:
+        """After an error. If the file did not change, nothing from aisync is in it."""
+        entry = self.files.get(str(path))
+        if entry is not None and entry.get("writing") == fingerprint_of(path):
+            del entry["writing"]
+            self.save()
+
+    def known(self, path: Path) -> tuple[dict, bytes | None]:
+        """What this record says about a file just before a write, for an undo."""
+        entry = self.files[str(path)]
+        file = self.folder / f"{entry['number']}.new"
+        content = file.read_bytes() if entry["after"] is not None and file.is_file() else None
+        return {"after": entry["after"], "edited": entry.get("edited", False)}, content
+
+    def undone(self, path: Path, known: tuple[dict | None, bytes | None]) -> None:
+        """The file has its content from before the write again, so this record goes back too."""
+        entry, (record, content) = self.files.get(str(path)), known
+        if entry is None:
+            return
+        entry.pop("writing", None)
+        # A snapshot of an older version has no record. Then nobody knows what is from aisync.
+        entry |= record or {"after": fingerprint_of(path), "edited": True}
+        if record and content is not None:
+            self._keep(f"{entry['number']}.new", content)
+        elif record:
+            (self.folder / f"{entry['number']}.new").unlink(missing_ok=True)
         self.save()
 
     def _add_ours(self, path: Path, entry: Mapping[str, Any]) -> None:
@@ -137,7 +174,10 @@ class Before:
             _carry(ours, before, after)
             self._keep(name, json.dumps(ours).encode())
         else:
-            document = parse(self.content(name).decode("utf-8-sig"), path.suffix[1:])
+            try:
+                document = parse(self.content(name).decode("utf-8-sig"), path.suffix[1:])
+            except DocumentError:
+                return  # not a table, so `aisync remove` asks about the complete file
             _carry(document.data, before, after)
             self._keep(name, document.dump().encode())
 

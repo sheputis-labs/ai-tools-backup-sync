@@ -132,7 +132,8 @@ def mcp_class(server: object) -> tuple[SyncClass, str]:
 def _addresses(value: object) -> Iterator[str]:
     """Web addresses in any value. A server can get one as an argument or a variable."""
     if isinstance(value, str):
-        yield from re.findall(r"\b(?!file:)[a-z][\w+.-]*://[^\s\"'<>]+", value, re.I)
+        # Three slashes: a path on this machine, for example `sqlite:///data.db`.
+        yield from re.findall(r"\b(?!file:)[a-z][\w+.-]*://(?!/)[^\s\"'<>]+", value, re.I)
     elif isinstance(value, Mapping):
         for child in value.values():
             yield from _addresses(child)

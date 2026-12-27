@@ -58,6 +58,7 @@ from .model import Item, SyncClass
 from .policy import (
     GROUPS,
     default_class,
+    folded,
     group_of,
     label,
     takes_guard_away,
@@ -625,6 +626,12 @@ class Engine:
             if reason:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
+        # The old name of an item stays until its new name in another case can arrive.
+        held = {folded(file) for file, key in result.left if not key}
+        for unit in [u for u in wanted if not u[1] and not _files(target, u)]:
+            if folded(unit[0]) in held:
+                wanted.remove(unit)
+                self._leave(result, view, target, base, unit, "its new name did not arrive")
         before = self._sent_files()
         self._write(view, writer, base, wanted, result)
         for unit in units(result.written):
@@ -1064,6 +1071,8 @@ class Engine:
                 execute(plan, snapshot, copies, self.before)
                 if file in renamed:
                     _drop_empty(plan.path.parent, len(file.split("/")) - 2)
+                elif writer.renamed(file):
+                    _name_folders(plan.path, file.split("/")[1:])
                 result.written += files[file]
                 self._remember(old, target, files[file])
             except WriteError as error:
@@ -1450,7 +1459,7 @@ class Engine:
         for entry in reversed(list(snapshot.entries)):
             self.before.look(Path(entry["path"]))
             if self._restore(snapshot, entry):
-                self.before.wrote(Path(entry["path"]), fingerprint_of(Path(entry["path"])))
+                self.before.undone(Path(entry["path"]), snapshot.ours(entry))
                 snapshot.drop(entry)
             else:
                 kept.append(entry["path"])
@@ -1579,6 +1588,16 @@ def _drop_empty(folder: Path, most: int) -> None:
             parent.rmdir()
         except OSError:
             return
+
+
+def _name_folders(path: Path, parts: list[str]) -> None:
+    """A folder with other files keeps its old name, so it gets the new form here."""
+    for parent, name in zip(path.parents, reversed(parts[:-1]), strict=False):
+        with suppress(OSError):
+            names = os.listdir(parent.parent)
+            old = [n for n in names if folded(n) == folded(name)]
+            if name not in names and len(old) == 1:
+                (parent.parent / old[0]).rename(parent.parent / name)
 
 
 def clean(text: str) -> str:

@@ -14,7 +14,7 @@ from aisync.archive import unpack
 from aisync.connect import Connector, InitStopped
 from aisync.managed import Policy, Source, folder_sources, read
 from aisync.policy import GROUPS, group_of
-from aisync.removal import Removal
+from aisync.removal import Removal, _take_back
 from aisync.repository import Repository
 from aisync.secretstore import SecretStore
 from aisync.setup import Setup, groups
@@ -592,6 +592,200 @@ def test_the_earlier_file_comes_back_after_a_rename_in_another_case(station, fir
     assert station.read(".claude/rules/style.md") == "new\n"
     assert station.remove(yes=True) == []
     assert content(station.home) == before
+
+
+def newer(first, tmp_path, name="newer.zip") -> Path:
+    file = tmp_path / name
+    file.write_bytes(first.engine().export())
+    return file
+
+
+def run(name: str, **more) -> dict:
+    return {"type": "command", "command": name, **more}
+
+
+def group(*hooks: dict, matcher: str = "Bash") -> dict:
+    return {"matcher": matcher, "hooks": list(hooks)}
+
+
+A, B, C = run("a"), run("b"), run("c")
+
+
+@pytest.mark.parametrize(
+    ("first", "ours", "now", "expected"),
+    [
+        # Simple lists: entries of aisync go, and entries that aisync removed come back.
+        (None, ["a"], ["a", "mine"], ["mine"]),
+        (["old"], ["old", "a"], ["a", "mine", "old"], ["mine", "old"]),
+        (["old"], ["a"], ["a", "mine"], ["mine", "old"]),
+        (None, ["a"], [], None),
+        # Hooks: also in one group, with another time limit, or with another matcher.
+        (None, [group(A)], [group(A), group(C)], [group(C)]),
+        (None, [group(A)], [group(A, C)], [group(C)]),
+        ([group(B)], [group(B, A)], [group(B, A, C)], [group(B, C)]),
+        ([group(B)], [group(A)], [group(A, C)], [group(C, B)]),
+        (None, [group(A)], [group({**A, "timeout": 5}), group(C)], [group(C)]),
+        (None, [group(A)], [group(A, matcher="Edit"), group(C)], [group(C)]),
+        ([group(A)], [group(A), group(B)], [group(A, C), group(B)], [group(A, C)]),
+        # Entries that need their command.
+        (None, run("a", padding=0), run("a", padding=2), None),
+        (None, run("a", padding=0), run("mine", padding=0), run("mine", padding=0)),
+        (run("b"), run("a", padding=0), run("a", padding=2), run("b", padding=2)),
+        (None, {"command": "npx", "args": ["x"]}, {"command": "npx", "args": ["x", "y"]}, None),
+        (
+            {"command": "npx", "args": ["x"]},
+            {"command": "npx", "args": ["y"]},
+            {"command": "npx", "args": ["y", "z"]},
+            {"command": "npx", "args": ["y", "z"]},
+        ),
+        # Key bindings.
+        (
+            None,
+            [{"context": "Chat", "bindings": {"ctrl+a": "x"}}],
+            [{"context": "Chat", "bindings": {"ctrl+a": "x", "ctrl+b": "y"}}],
+            [{"context": "Chat", "bindings": {"ctrl+b": "y"}}],
+        ),
+        (
+            [{"context": "Chat", "bindings": {"ctrl+a": "old"}}],
+            [{"context": "Chat", "bindings": {"ctrl+a": "x"}}],
+            [{"context": "Chat", "bindings": {"ctrl+a": "x", "ctrl+b": "y"}}],
+            [{"context": "Chat", "bindings": {"ctrl+a": "old", "ctrl+b": "y"}}],
+        ),
+    ],
+)
+def test_take_the_values_of_aisync_out(first, ours, now, expected):
+    sides = [{} if value is None else {"x": value} for value in (first, ours, now, expected)]
+    table = json.loads(json.dumps(sides[2]))
+    _take_back(table, sides[1], sides[0])
+    assert table == sides[3]
+
+
+def test_keep_later_entries_of_lists(station, first, tmp_path):
+    """A hook of aisync must not stay without its script."""
+    script = first.write(".claude/hooks/h.sh", "#!/bin/sh\n").as_posix()
+    first.settings(permissions={"allow": ["Bash(a:*)"]}, hooks={"Stop": [{"hooks": [run(script)]}]})
+    station.setup(newer(first, tmp_path))
+    now = station.json(".claude/settings.json")
+    now["permissions"]["allow"].append("Bash(mine:*)")
+    now["hooks"]["Stop"].append({"hooks": [run("mine")]})
+    now["statusLine"]["padding"] = 2
+    station.write(".claude/settings.json", now)
+    station.answers["  > "] = "m"
+    assert station.remove() == []
+    assert station.json(".claude/settings.json") == {
+        "permissions": {"allow": ["Bash(mine:*)"]},
+        "hooks": {"Stop": [{"hooks": [run("mine")]}]},
+    }
+    assert "statusLine came with aisync, so it goes" in station.text
+    assert "permissions > allow has later entries of you" in station.text
+
+
+def test_an_undo_brings_back_a_value_of_the_user(station, company, archive, first, tmp_path):
+    station.answers["  > "] = "r"
+    station.setup(archive)
+    station.settings(model="my-model")
+    first.settings(model="haiku")
+    station.setup(newer(first, tmp_path))
+    assert station.json(".claude/settings.json")["model"] == "haiku"
+    station.engine().undo()
+    assert station.json(".claude/settings.json")["model"] == "my-model"
+    station.answers["  > "] = "m"
+    assert station.remove() == []
+    assert station.json(".claude/settings.json") == {"model": "my-model", "env": {"A": "1"}}
+    assert "Changed: model" in station.text
+
+
+def test_values_from_after_a_complete_undo_stay(station, company, archive):
+    """After the undo, nothing from aisync is there, so the next setup starts again."""
+    station.answers["  > "] = "r"
+    station.setup(archive)
+    station.engine().undo()
+    assert content(station.home / ".claude") == {
+        n.removeprefix(".claude/"): v for n, v in company.items() if n.startswith(".claude/")
+    }
+    station.settings(mine=1)
+    station.write(".claude/CLAUDE.md", "Newer rules of the company\n")
+    before = content(station.home / ".claude")
+    station.setup(archive)
+    station.interactive = False
+    assert station.remove(yes=True) == []
+    assert content(station.home / ".claude") == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs file modes")
+def test_values_from_after_a_failed_setup_stay(station, company, archive):
+    station.answers["  > "] = "r"
+    folder = station.home / ".claude"
+    folder.chmod(0o500)
+    try:
+        result = station.setup(archive)
+    finally:
+        folder.chmod(0o755)
+    assert any("no access" in reason for reason in result.left.values())
+    station.settings(mine=1)
+    before = station.read(".claude/settings.json")
+    station.setup(archive)
+    station.interactive = False
+    assert station.remove(yes=True) == []
+    assert station.read(".claude/settings.json") == before
+    assert content(station.home).keys() == company.keys()
+
+
+def test_a_crash_during_a_write(station, company, archive, monkeypatch):
+    """Nobody knows if the content is from aisync, so the removal asks."""
+    station.answers["  > "] = "r"
+
+    def stop(*args, **options):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr("aisync.before.Before.wrote", stop)
+        with pytest.raises(KeyboardInterrupt):
+            station.setup(archive)
+    station.interactive = False
+    with pytest.raises(Stopped):
+        station.remove(yes=True)
+    station.interactive = True
+    station.answers["  > "] = "b"
+    assert station.remove() == []
+    assert station.read(".claude/CLAUDE.md") == "Rules of the company\n"
+
+
+@pytest.mark.parametrize("answer", ["k", "b"])
+def test_a_later_change_after_a_rename_in_another_case(station, first, tmp_path, answer):
+    first.write(".claude/rules/Style.md", "same\n")
+    station.write(".claude/rules/Style.md", "same\n")
+    first.write(".claude/rules/Style.md", "of aisync\n")
+    station.answers["  > "] = "r"
+    station.setup(newer(first, tmp_path, "1.zip"))
+    (first.home / ".claude/rules/Style.md").unlink()
+    first.write(".claude/rules/style.md", "new\n")
+    station.setup(newer(first, tmp_path, "2.zip"))
+    station.write(".claude/rules/style.md", "my text\n")
+    station.answers["  > "] = answer
+    assert station.remove() == []
+    names = {p.name for p in (station.home / ".claude/rules").iterdir()}
+    if len(names) == 1:  # one file, as on macOS and Windows
+        name, text = ("style.md", "my text\n") if answer == "k" else ("Style.md", "same\n")
+        assert names == {name} and station.read(f".claude/rules/{name}") == text
+        assert ("does not come back" in station.text) == (answer == "k")
+        assert "bring back the earlier file" in station.text
+    else:
+        assert station.read(".claude/rules/Style.md") == "same\n"
+        assert station.read(".claude/rules/style.md") == "my text\n"
+
+
+def test_a_file_that_was_a_list(station, first, tmp_path):
+    first.write(".claude/skills/mine/d.json", "[1]")
+    station.setup(newer(first, tmp_path, "1.zip"))
+    station.write(".claude/skills/mine/d.json", '{"a": 1}')
+    first.write(".claude/skills/mine/d.json", '{"b": 1}')
+    station.answers["  > "] = "r"
+    station.setup(newer(first, tmp_path, "2.zip"))
+    assert station.json(".claude/skills/mine/d.json") == {"b": 1}
+    station.answers["  > "] = "b"
+    assert station.remove() == []
+    assert not (station.home / ".claude/skills/mine").exists()
 
 
 def test_a_change_during_the_removal(station, company, archive):

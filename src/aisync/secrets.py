@@ -31,8 +31,9 @@ _MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I
 # In a file with any meaning, `tokenizer` and `password_field` are normal names. So there the
 # name must end like this, or the value must hold a long part with letters and digits.
 _SURE = re.compile(
-    r"(?:passw(?:or)?d|passphrase|secret|credential|(?:api|access|private|secret)[_-]?key"
-    r"|(?:access|auth|bearer|refresh|api)[_-]?token)$",
+    r"(?:passw(?:or)?d|pwd|passphrase|secret|credentials?"
+    r"|(?:api|access|private|secret|license)[_-]?key"
+    r"|(?:access|auth|bearer|refresh|api)[_-]?token)(?:[_-]?value)?$",
     re.I,
 )
 _RANDOM = re.compile(r"(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{12,}", re.I)
