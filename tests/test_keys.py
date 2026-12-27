@@ -194,7 +194,7 @@ def test_changed_keys_need_a_map_and_get_one(app):
     store = Store.open(app)
     found = [f for f in analyze(app, store).findings if f.check == "keys"]
     assert [f.targets for f in found] == [("linux",), ("windows",)]
-    assert "1 bindings use Cmd" in found[0].message
+    assert "1 binding with Cmd" in found[0].message
 
     said = []
 

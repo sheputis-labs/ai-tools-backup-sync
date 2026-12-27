@@ -86,6 +86,10 @@ The system SHALL encrypt the vault again with a new password after the user ente
 - **WHEN** the user runs `aisync secrets change-password` with the correct old password
 - **THEN** the new vault opens only with the new password, and the output shows the history warning
 
+#### Scenario: Lost password
+- **WHEN** the user runs `aisync secrets new-vault` and confirms
+- **THEN** a new vault with the values of this machine and a new password replaces the old vault
+
 ### Requirement: Merge of vault changes
 If the vault changed on two machines, the system SHALL decrypt both versions after a password prompt and merge them by name. For a name with two different values, it SHALL ask the user and MUST NOT show the full values.
 

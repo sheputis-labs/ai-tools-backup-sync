@@ -17,14 +17,14 @@ from .documents import DocumentError, parse
 from .entries import alike, groups, is_group, list_in, main, same_frame, within
 from .live import fingerprint_of, replace_file, still_there
 from .policy import folded
-from .secretcli import WANTED
+from .secretcli import NEW_VAULT, WANTED
 from .snapshots import SnapshotError, top_values
 from .state import MISSING, copy, equal
 from .sync import LONGEST_DIFF, Engine, Stopped, SyncError, _printable
 
 STATE = (
     *("machine.toml", "synced.json", "synced-private.json", "approved.json", "copies.json"),
-    *("marketplaces.json", WANTED, "secret-names.json", "secret-values.json", "lock"),
+    *("marketplaces.json", WANTED, NEW_VAULT, "secret-names.json", "secret-values.json", "lock"),
     *("pending.json", "snapshots", "portable", "private", "portable.new", "private.new"),
     *("incoming", "before"),
 )

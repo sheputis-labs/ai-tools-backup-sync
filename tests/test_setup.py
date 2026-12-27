@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from test_extensions import choose
 from test_sync import Box, box, history, origin  # noqa: F401
 
 from aisync import cli
@@ -17,6 +18,7 @@ from aisync.before import Before
 from aisync.connect import Connector, InitStopped
 from aisync.entries import carry
 from aisync.managed import Policy, Source, folder_sources, read
+from aisync.model import SyncClass
 from aisync.policy import GROUPS, group_of
 from aisync.removal import Removal, _take_back
 from aisync.repository import Repository
@@ -1014,6 +1016,57 @@ def test_a_private_connection_stops_a_guest_setup(station, archive):
     store.save()
     station.setup(archive)
     assert "acme" not in (station.store.folder / "machine.toml").read_text("utf-8")
+
+
+def test_a_script_that_the_user_does_not_take(station, archive):
+    """Its setting stays out too, because it gives an error in each session."""
+    station.answers["Write it"] = "n"
+    station.interactive = False
+    result = station.setup(archive, yes=True)
+    station.interactive = True
+    assert ("claude/statusline.sh", ()) in result.left
+    station.answers["Write it"] = "y"
+    real = station.answer
+    station.answer = lambda prompt: (
+        "n" if "Write it" in prompt and "#!/bin/sh\n" in shown(station) else real(prompt)
+    )
+    result = station.setup(archive)
+    assert "needs claude/statusline.sh" in result.left["claude/settings.json", ("statusLine",)]
+    assert "statusLine" not in station.json(".claude/settings.json")
+
+
+def test_a_declined_script_outside_the_tool_folder(station, first, tmp_path):
+    script = first.write("bin/line.sh", "#!/bin/sh\necho line\n")
+    script.chmod(0o755)
+    first.settings(
+        statusLine={"type": "command", "command": script.as_posix()},
+        permissions={"deny": ["Bash(rm:*)"], "allow": [f"Bash({script.as_posix()})"]},
+    )
+    choose(first, "claude/~/bin/line.sh", SyncClass.SYNC)
+    real = station.answer
+    station.answer = lambda prompt: (
+        "n" if "Write it" in prompt and "echo line" in shown(station) else real(prompt)
+    )
+    result = station.setup(newer(first, tmp_path))
+    assert ("claude/~/bin/line.sh", ()) in result.left
+    settings = station.json(".claude/settings.json")
+    assert "statusLine" not in settings and settings["permissions"]["deny"] == ["Bash(rm:*)"]
+
+
+def shown(station) -> str:
+    """The change that the last question is about."""
+    return station.text.rpartition(" can run code")[2].replace("+", "") + "\n"
+
+
+def test_a_tool_that_is_not_here_is_no_problem(station, first, tmp_path):
+    first.write(".config/herdr-app/settings.json", {"zoom": 1, "font_size": 13})
+    file = tmp_path / "app.zip"
+    file.write_bytes(first.engine().export())
+    station.setup(file, dry_run=True)
+    assert "is not on this machine, so 2 items did not arrive" in station.text
+    result = station.setup(file)
+    assert not result.left and result.absent == {"herdr-app": 2}
+    assert "is not on this machine, so 2 items did not arrive" in station.text
 
 
 def test_a_dry_run_leaves_no_state(station, company, archive):

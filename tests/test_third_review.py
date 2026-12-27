@@ -20,8 +20,10 @@ from aisync.documents import DocumentError, parse
 from aisync.inventory import collect
 from aisync.model import SyncClass
 from aisync.secrets import same_lines, same_names
+from aisync.setup import Source
 from aisync.state import StateError
 from aisync.store import NAMED
+from aisync.sync import SyncError
 
 # M1: a file of this machine that only a pulled file names.
 
@@ -132,7 +134,7 @@ def test_the_name_of_a_variable_decides(box, origin, name, value):  # noqa: F811
 def test_plain_variables_stay_plain(box):  # noqa: F811
     one = box("one")
     plain = {
-        "DISABLE_LOGIN": "1",
+        "DISABLE_LOGIN": "disabled",
         "SSH_KEY": "~/.ssh/id_x",
         "BYPASS": "some-host",
         "PASS_THROUGH": "all",
@@ -444,6 +446,35 @@ def test_two_names_for_one_file_on_macos(box):  # noqa: F811
     assert two.json(f".claude/themes/{next(iter(names))}")["name"] == next(iter(names.values()))
 
 
+@pytest.mark.parametrize("answer", ["r", "l"])
+def test_a_rename_in_another_case_with_a_local_change(pair, answer):  # noqa: F811
+    one, two = pair
+    old, new = ".claude/rules/Style.md", ".claude/rules/style.md"
+    one.write(old, "a\nb\nc\n")
+    one.push()
+    two.pull()
+    (one.home / old).unlink()
+    one.write(new, "a\nb\nc\n")
+    one.push()
+    two.write(old, "a\nb\nMINE\n")
+    two.answers["  > "] = answer
+    result = two.pull()
+    names = os.listdir(two.home / ".claude/rules")
+    if answer == "r":
+        assert not result.left and "style.md" in names and "Style.md" not in names
+        assert two.read(new) == "a\nb\nc\n"
+    else:
+        assert "Style.md" in names and two.read(old) == "a\nb\nMINE\n"
+
+
+@pytest.mark.parametrize("text", ["{", "{}x", '{"sent": []}', "[1]"])
+def test_a_damaged_record_of_a_stopped_pull(pair, text):  # noqa: F811
+    _, two = pair
+    (two.home / "state/pending.json").write_text(text)
+    with pytest.raises(SyncError, match=r"Delete .*pending\.json"):
+        two.push()
+
+
 @pytest.mark.parametrize(
     "arg",
     [
@@ -484,11 +515,40 @@ def test_a_push_names_the_private_host(box):  # noqa: F811
     assert "names a host that only one network knows" in one.text
 
 
-@pytest.mark.parametrize("url", ["HTTPS://me:FAKE@example.com/x", "ssh://me:FAKE@example.com/x"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "HTTPS://me:FAKE@example.com/x",
+        "ssh://me:FAKE@example.com/x",
+        "ssh://me:12345@example.com/x",
+        "https://me:FAKE/more@example.com/x",
+        " https://me:FAKE@example.com/x",
+        "https://example.com/x?access_token=FAKE",
+        "https://example.com/x#FAKE",
+        "https://example.com/x;token=FAKE",
+        "ssh://FAKE_token_with_many_characters@example.com/x",
+    ],
+)
 def test_an_address_with_a_password(box, url):  # noqa: F811
     one = box("one")
     with pytest.raises(InitStopped, match="password"):
+        Source.read(url)
+    with pytest.raises(InitStopped, match="password"):
         Connector(one.machine, one.engine().store, one.answer, one.said.append).read_only(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ssh://git@example.com:2222/x/y.git",
+        "git@example.com:x/y.git",
+        "https://example.com:8443/@me/y.git",
+        "file:///srv/c#/y.git",
+        "ssh://APKAEXAMPLEKEYID4711@example.com/x",
+    ],
+)
+def test_an_address_without_a_password(url):
+    assert Source.read(url).url == url
 
 
 def test_the_marketplace_of_a_plugin_stays_with_it(pair):  # noqa: F811

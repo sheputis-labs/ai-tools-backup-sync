@@ -22,7 +22,7 @@ from .inventory import TOOLS, collect
 from .layers import LayerError
 from .machine import Machine
 from .markers import OWN_WORDS, SHORTEST
-from .model import Item, SyncClass
+from .model import Item, SyncClass, counted
 from .policy import GROUPS
 from .private import write_private
 from .removal import Removal
@@ -143,7 +143,7 @@ def _parser() -> argparse.ArgumentParser:
     classify.add_argument("cls", metavar="class", choices=[c.value for c in SyncClass])
     add("marker", run_marker, "add a term that must not leave this machine")
     secrets = add("secrets", run_secrets, "manage secret values and the vault")
-    actions = ("list", "fill", "backup", "change-password", "forget")
+    actions = ("list", "fill", "backup", "change-password", "new-vault", "forget")
     secrets.add_argument("action", choices=actions)
     secrets.add_argument("name", nargs="?", default="", help="the secret to forget")
     add("doctor", doctor, "check the programs that aisync needs")
@@ -429,7 +429,7 @@ def _print_report(report: Report) -> None:
             systems = f" [{', '.join(finding.targets)}]" if finding.targets else ""
             print(clean(f"  {finding.place}\n    {finding.message}{systems}"))
     print(
-        f"{report.checked} items checked, {len(report.findings)} findings, "
+        f"{counted(report.checked, 'item')} checked, {counted(len(report.findings), 'finding')}, "
         f"{len(report.accepted)} accepted, {len(report.undecided)} undecided, "
         f"{len(report.local_only)} local only"
     )
@@ -478,7 +478,8 @@ def run_secrets(args: argparse.Namespace) -> int:
     report = analyze(machine, store, known=known)
     values = known | {s.name: s.value for s in report.secrets if s.value not in known.values()}
     purposes = {s.name: s.purpose for s in report.secrets} | secrets.purposes
-    return 0 if secretcli.backup(store, values, purposes) else 1
+    fresh = args.action == "new-vault"
+    return 0 if secretcli.backup(store, values, purposes, fresh=fresh) else 1
 
 
 def run_classify(args: argparse.Namespace) -> int:
@@ -514,7 +515,7 @@ def run_marker(_: argparse.Namespace) -> int:
         if term.lower() not in (m.lower() for m in store.markers):
             store.markers.append(term)
             store.save()
-    print(f"{len(store.markers)} of your own terms are stored on this machine")
+    print(f"This machine has {counted(len(store.markers), 'term')} of your own")
     return 0
 
 

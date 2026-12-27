@@ -71,11 +71,20 @@ def files_of(machine: Machine, item: Item) -> list[tuple[str, Path]]:
 
 def _walk(start: Path, item: Item, build: set[str]) -> Iterator[Path]:
     for folder, names, files in start.walk():
-        names[:] = sorted(n for n in names if n not in SKIP_FOLDERS | build)
+        skipped = SKIP_FOLDERS | build
+        names[:] = sorted(n for n in names if n not in skipped and not _ignored(folder / n))
         for file in (folder / name for name in files):
             font = file.suffix.lower() in SUFFIXES
             if file.name not in GENERATED and not font and file.is_file() and not file.is_symlink():
                 yield file
+
+
+def _ignored(folder: Path) -> bool:
+    """A program that generates a folder can put a `.gitignore` in it that names everything."""
+    try:
+        return (folder / ".gitignore").read_text("utf-8").strip() == "*"
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def _named_builds(start: Path, sources: list[Path]) -> list[str]:

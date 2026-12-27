@@ -14,9 +14,10 @@ from test_sync import Box, history
 
 from aisync import cli, github, terminal
 from aisync.archive import ArchiveError, unpack
-from aisync.connect import Connector, InitStopped
+from aisync.connect import Connector, InitStopped, remove_folder
 from aisync.github import GitHub, GitHubError, accounts
 from aisync.model import Item, SyncClass
+from aisync.repository import BehindError
 from aisync.secretstore import SecretStore
 from aisync.store import Connection, Store, StoreError
 from aisync.sync import Engine, Stopped, SyncError
@@ -658,6 +659,79 @@ def test_the_first_pull_uses_the_vault(one, two, hub):
     assert not secretcli.vault_file(Store.open(two.machine)).exists()
     assert not two.side().pull().left
     assert two.json(".claude.json")["mcpServers"]["db"] == SERVER
+
+
+def test_a_new_repository_after_a_leak(one, two, hub):
+    """The steps of the guide. The tool does not find this secret, and it knows a client."""
+    name, rule, client = "me/ai-tools-config", ".claude/rules/r.md", ".claude/rules/work.md"
+    one.write(rule, "The door opens with old-blue-sky.\n")
+    one.write(".claude/CLAUDE.md", "Shared rules\n")
+    one.side().push(yes=True)
+    two.side().pull(yes=True)
+    for machine in (one, two):
+        store = Store.open(machine.machine)
+        store.markers.append("Globex")
+        store.save()
+        machine.write(client, "Notes about Globex\n")
+        machine.write(".claude/skills/billing/SKILL.md", "For one client\n")
+        store.choose(cli._find(machine.machine, store, "claude/skills/billing"), SyncClass.ACCOUNT)
+        store.save()
+
+    # Steps 2 and 3.
+    one.write(rule, "The door opens with new-red-sun.\n")
+    store = Store.open(one.machine)
+    store.choose(cli._find(one.machine, store, "claude/rules/r.md"), SyncClass.ACCOUNT)
+    store.save()
+    one.answers = {"": "y"}
+    one.side().push()
+    # Step 4: each machine pulls, and then changes to a new repository.
+    two.side().pull(yes=True)
+    assert not (two.home / rule).exists() and (one.home / rule).exists()
+    hub.repos.pop(name)
+    hub.repos["gone"] = {"id": 0}
+    remove_folder(hub.path(name))
+    for machine in (one, two):
+        machine.init(**{"Connect to another repository": "y"})
+        machine.side().pull(yes=True)
+        machine.interactive = False
+        machine.side().push(yes=True)
+    history = subprocess.run(
+        ["git", "-C", hub.path(name), "log", "-p", "--all"], capture_output=True, check=True
+    ).stdout
+    assert b"Shared rules" in history
+    for text in (b"old-blue-sky", b"new-red-sun", b"Globex", b"one client", b"billing"):
+        assert text not in history
+    assert one.read(rule) == "The door opens with new-red-sun.\n"
+
+
+def test_a_new_vault_when_the_repository_has_a_newer_one(one, two, hub):
+    """The password is lost, so the pull must not ask for it."""
+    from aisync import secretcli, vault
+
+    one.init("private")
+    two.init("private")
+    two.side(True).push(yes=True)
+    file = secretcli.vault_file(Store.open(one.machine))
+    vault.save(file, {"A": vault.Entry("VALUE-A")}, PASSWORD + "lost")
+    one.side(True).pull()
+    one.side(True).push(yes=True)
+
+    store, values = Store.open(two.machine), {"A": "VALUE-A", "B": "VALUE-B"}
+    answers = iter([PASSWORD, PASSWORD])
+    confirm = iter(["y", "n"])
+    options = {"say": two.said.append, "fresh": True}
+    assert secretcli.backup(
+        store, values, {}, lambda _: next(answers), lambda _: next(confirm), **options
+    )
+    with pytest.raises(BehindError):
+        two.side(True).push(yes=True)
+    two.interactive = False
+    two.side(True).pull(yes=True)
+    assert "replaces the one in the repository" in two.text
+    two.side(True).push(yes=True)
+    one.side(True).pull()
+    assert set(vault.unseal(file.read_bytes(), PASSWORD)) == {"A", "B"}
+    assert not (store.folder / secretcli.NEW_VAULT).exists()
 
 
 def test_fill_after_a_restore(alone, tmp_path):

@@ -37,6 +37,9 @@ _ENV_NAME = re.compile(
     r"|(?:^|[_-])pass[_-](?!thr|(?:rate|mode|count|limit)(?:$|[_-]))",
     re.I,
 )
+_PLAIN_WORD = re.compile(
+    r"true|false|yes|no|on|off|enabled|disabled|none|null|never|always|auto|default|latest", re.I
+)
 _PASSWORD_NAME = re.compile(r"(?:pin|pass|pwd|passw(?:or)?d|passphrase)[_-]?\d*$", re.I)
 _ONE_KEY = (
     r"(?:\S|f\d{1,2}|space|enter|return|tab|esc|escape|up|down|left|right|home|end|insert"
@@ -134,7 +137,7 @@ def _switch(value: str) -> bool:
         return False
     return bool(
         re.fullmatch(r"\d{1,6}|v?\d+(?:\.\d+)+", value)
-        or re.fullmatch(r"true|false|yes|no|on|off|never|always|auto|default|latest", value, re.I)
+        or _PLAIN_WORD.fullmatch(value)
         or re.match(r"(?:https?://|~/|\.{1,2}/|[A-Za-z]:[\\/])", value)
         or re.match(rf"/(?:{_TOP_FOLDERS})(?:/|$)", value)
     )

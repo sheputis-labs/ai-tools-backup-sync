@@ -13,8 +13,12 @@ from .repository import Repository
 from .store import SYNCED, Connection, Store, StoreError, rules_kind
 
 NAMES = {"portable": "ai-tools-config", "private": "ai-tools-config-private"}
-# `ssh://git@host` holds a name only, and that is fine.
-PASSWORD = re.compile(r"https?://[^/]*@|[a-z][\w+.-]*://[^/@]*:[^/]*@", re.I)
+# `ssh://git@host` holds a short name only, and that is fine. A password can have a slash.
+_PASSWORD = re.compile(
+    r"https?://[^/]*@|[a-z][\w+.-]*://[^/@]*:(?:[^/]*|(?!\d+(?:/|$)).*)@|(?:ssh://)?[\w-]{24,}@"
+    r"|(?!file:)[a-z][\w+.-]*://.*[?#;]",
+    re.I,
+)
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
 
@@ -27,6 +31,12 @@ GUEST = (
 
 class InitStopped(RuntimeError):
     pass
+
+
+def check_address(url: str) -> None:
+    """git and aisync keep the address in plain files, and git can read it as an option."""
+    if url.startswith("-") or "::" in url or url != url.strip() or _PASSWORD.match(url):
+        raise InitStopped("this address is not valid. It must not hold a password or a token")
 
 
 class Connector:
@@ -116,8 +126,7 @@ class Connector:
 
     def read_only(self, url: str) -> Connection:
         """For a deploy key or another credential that git already has."""
-        if url.startswith("-") or "::" in url or PASSWORD.match(url):
-            raise InitStopped("this address is not valid. It must not hold a password")
+        check_address(url)
         self._free("portable")
         connection = Connection(url)
         self._connect("portable", connection, None)

@@ -61,6 +61,8 @@ It adds `/aisync:status`, `/aisync:check`, `/aisync:push`, and `/aisync:pull`. A
 
 ## More
 
+The [user guide](docs/guide.md) shows each step: the first machine, the next machine, a workstation at a client, conflicts, a lost Master Password, and a leaked secret.
+
 The output does not hold secrets, but it can hold paths, server names, and plugin names. Read it before you share it.
 
 - [Proposal](openspec/changes/add-backup-sync-core/proposal.md): the reason and the scope.

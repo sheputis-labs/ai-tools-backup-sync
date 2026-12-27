@@ -49,7 +49,7 @@ The system SHALL sync plugin options that are not secret. It SHALL use the secre
 - **THEN** the system does not read the value, and the analysis names the option and the command that sets it
 
 ### Requirement: Self-made plugins and mods
-The system SHALL find plugins and mods that exist only on this machine and SHALL offer to sync their source files. It MUST NOT include dependencies, test caches, or build output that no file of the plugin names. A plugin with a damaged manifest MUST NOT count as deleted.
+The system SHALL find plugins and mods that exist only on this machine and SHALL offer to sync their source files. It MUST NOT include dependencies, test caches, build output that no file of the plugin names, or a folder with a `.gitignore` that holds only `*`. A plugin with a damaged manifest MUST NOT count as deleted.
 
 #### Scenario: Local Claude Code mod
 - **WHEN** a mod exists in `~/.claude/dev-mods` and in no marketplace

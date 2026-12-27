@@ -59,7 +59,7 @@ def test_a_rule_cannot_make_a_private_item_sync(pair, origin, tmp_path):  # noqa
     files = {"aisync.toml": rules(**{"class": [choice, diary]}), "base/claude/CLAUDE.md": "@~/notes/diary.md\n"}  # fmt: skip # noqa: E501
     hostile(origin, tmp_path, files)
     two.pull(yes=True)
-    assert "items sync on another machine, but not on this one" in two.text
+    assert "1 item that this machine keeps local" in two.text
     two.push(yes=True)
     assert b"SECRET-" not in history(origin)
     waiting = items_of(two)["settings.json > autoMode"]

@@ -105,7 +105,7 @@ executable = true
 
 [[path]]
 match = "cc-plugin-*"
-class = "ask"
+class = "account"
 group = "plugins"
 note = "data that a mod stored"
 
@@ -129,13 +129,13 @@ class = "never"
 
 [[path]]
 match = "plugins/data/*"
-class = "ask"
+class = "account"
 group = "plugins"
 note = "data that a plugin stored"
 
 [[path]]
 match = "plugins/store/*"
-class = "ask"
+class = "account"
 group = "plugins"
 note = "data that a mod stored"
 
