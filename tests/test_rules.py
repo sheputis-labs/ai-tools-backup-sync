@@ -1,6 +1,7 @@
 import pytest
 
 from aisync import cli, doctor
+from aisync.adapter import link_text
 from aisync.claude import is_private_host, script_files
 from aisync.herdr import fnv1a
 
@@ -41,3 +42,9 @@ def test_doctor_reports_missing_programs(monkeypatch, capsys):
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
     assert cli.main(["doctor"]) == 1
     assert "gitleaks: not installed" in capsys.readouterr().out
+
+
+def test_windows_link_targets():
+    assert link_text(r"\\?\C:\Users\jo\x") == r"C:\Users\jo\x"
+    assert link_text(r"\\?\UNC\server\share") == r"\\server\share"
+    assert link_text("../x") == "../x"

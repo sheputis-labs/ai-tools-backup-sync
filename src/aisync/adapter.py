@@ -88,6 +88,13 @@ def opens(rules: tuple[Rule, ...], path: tuple[str, ...]) -> bool:
     return any(len(r.match) > len(path) and r.below(path) for r in rules)
 
 
+def link_text(target: str) -> str:
+    """Windows returns absolute link targets with the prefix for long paths."""
+    if target.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + target[8:]
+    return target.removeprefix("\\\\?\\")
+
+
 def walk_folder(adapter: Adapter, root: Path, parent: tuple[str, ...] = ()) -> Iterator[Item]:
     folder = root.joinpath(*parent)
     for entry in sorted(folder.iterdir(), key=lambda p: p.name):
@@ -96,7 +103,7 @@ def walk_folder(adapter: Adapter, root: Path, parent: tuple[str, ...] = ()) -> I
         rule = find(adapter.paths, path, container=folder_here)
         base = Item(adapter.name, "/".join(path), SyncClass.ASK, note=UNKNOWN)
         if entry.is_symlink():
-            base = replace(base, link_target=str(entry.readlink()))
+            base = replace(base, link_target=link_text(str(entry.readlink())))
         if rule is None:
             if folder_here and opens(adapter.paths, path):
                 yield from walk_folder(adapter, root, path)

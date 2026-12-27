@@ -49,7 +49,7 @@ class Variables:
     def __init__(self, values: Mapping[str, str], *, windows: bool = False):
         self.windows = windows
         self.values = {n: self._clean(n, v) for n, v in values.items()}
-        self.real = {n: self._slashes(os.path.realpath(v)) for n, v in self.values.items()}
+        self.real = {n: self._real(v) for n, v in self.values.items()}
         self._forms: dict[str, str] = {}
         self._back: dict[str, str] = {}
         for name, value in self.values.items():
@@ -74,6 +74,11 @@ class Variables:
 
     def _slashes(self, value: str) -> str:
         return value.replace("\\", "/") if self.windows or os.name == "nt" else value
+
+    def _real(self, value: str) -> str:
+        if os.name == "nt" and value.startswith("/"):
+            return value  # not a path of this system, and Windows would add a drive
+        return self._slashes(os.path.realpath(value))
 
     def _clean(self, name: str, value: str) -> str:
         value = self._slashes(value).rstrip("/")
