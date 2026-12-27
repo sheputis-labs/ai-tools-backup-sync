@@ -40,6 +40,10 @@ The system SHALL sync plugin options that are not secret. It SHALL use the secre
 - **WHEN** an option has a name such as `smtp_pass` or `pin`, or its plugin marks it as sensitive, and `settings.json` holds its value
 - **THEN** the repository gets a placeholder, also if the value is short or made of plain words
 
+#### Scenario: Push before the plugin arrives
+- **WHEN** a machine pulled a sensitive option, Claude Code did not download the plugin yet, and the user runs `aisync push`
+- **THEN** the repository keeps the placeholder
+
 #### Scenario: Option in the credential store
 - **WHEN** a plugin marks an option as sensitive, so Claude Code keeps the value in its credential store
 - **THEN** the system does not read the value, and the analysis names the option and the command that sets it
