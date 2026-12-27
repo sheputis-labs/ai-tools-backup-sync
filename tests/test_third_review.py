@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,12 @@ def test_half_of_a_character(pair, origin, tmp_path):  # noqa: F811
         ("SIGNING_KEY", "blue"),
         ("VAULT_PIN", "4711"),
         ("APP_SALT", "pepper"),
+        ("DB_PASS_1", "hunter2"),
+        ("ADMIN_PASS_PROD", "tiger-lily-42"),
+        ("DBPWD", "letmein"),
+        ("SESSION_COOKIE", "blue-winter-7"),
+        ("DB_PASSWORD", "7654321"),
+        ("SMTP_PASSWORD", "my dog spot"),
     ],
 )
 def test_the_name_of_a_variable_decides(box, origin, name, value):  # noqa: F811
@@ -122,11 +129,46 @@ def test_plain_variables_stay_plain(box):  # noqa: F811
         "DISABLE_LOGIN": "1",
         "SSH_KEY": "~/.ssh/id_x",
         "BYPASS": "some-host",
+        "PASS_THROUGH": "all",
         "MAX_THINKING_TOKENS": "31999",
         "AWS_REGION": "us-east-1",
     }
     one.write(".claude.json", {"mcpServers": {"db": {"command": "npx", "env": plain}}})
     assert not [f.message for f in findings(one) if f.check == "secret"]
+
+
+def test_secrets_in_the_options_of_a_plugin(box, origin):  # noqa: F811
+    one = box("one")
+    one.machine = replace(one.machine, public=lambda _: True)
+    secret = {
+        "smtp_pass": "hunter2",
+        "db_pass": "Tr0ub4dor",
+        "pin": "83625190",
+        "login_key": "k9f2Lq8",
+        "loginKey": "blue-sky",
+        "room": "marked-by-the-plugin",
+        "db_pins": ["marked-in-a-list"],
+    }
+    plain = {"toggle_key": "ctrl+k", "nextKey": "F5", "place": "here", "sizeKey": "~/x"}
+    folder = one.home / ".claude/plugins/cache/tools/a/1"
+    options = {n: {"type": "string", "sensitive": True} for n in ("room", "db_pins")}
+    one.write(
+        ".claude/plugins/cache/tools/a/1/.claude-plugin/plugin.json",
+        {"name": "a", "userConfig": options | {"place": {"type": "string"}}},
+    )
+    installs = {"a@tools": [{"scope": "user", "installPath": folder.as_posix()}]}
+    one.write(".claude/plugins/installed_plugins.json", {"version": 2, "plugins": installs})
+    one.settings(
+        extraKnownMarketplaces={"tools": {"source": {"source": "github", "repo": "x/tools"}}},
+        enabledPlugins={"a@tools": True},
+        pluginConfigs={"a@tools": {"options": secret | plain}},
+    )
+    one.push()
+    got = json.loads(tree(origin)["base/claude/settings.json"])["pluginConfigs"]["a@tools"]
+    assert {n: got["options"][n] for n in plain} == plain
+    texts = b"\n".join(tree(origin).values())
+    for value in (*list(secret.values())[:-1], "marked-in-a-list"):
+        assert value.encode() not in texts
 
 
 # M3: a complete file of settings, for example a theme.
@@ -164,12 +206,35 @@ def test_two_names_for_one_file_on_macos(box):  # noqa: F811
     assert two.json(f".claude/themes/{next(iter(names))}")["name"] == next(iter(names.values()))
 
 
-@pytest.mark.parametrize("arg", ["--host=10.1.2.3", "10.1.2.3:5432", "192.168.0.7", "172.20.1.1"])
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "--host=10.1.2.3",
+        "10.1.2.3:5432",
+        "192.168.0.7",
+        "172.20.1.1",
+        "100.100.4.5",
+        "169.254.1.1",
+        "[fd00::1]:80",
+    ],
+)
 def test_a_private_address_in_an_argument(arg):
     assert mcp_class({"command": "npx", "args": [arg]})[0] is SyncClass.ACCOUNT
 
 
-@pytest.mark.parametrize("arg", ["1.10.2.3.4", "110.1.2.3", "v10.1.2.3", "172.40.1.1", "10.1.2"])
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "1.10.2.3.4",
+        "110.1.2.3",
+        "v10.1.2.3",
+        "172.40.1.1",
+        "10.1.2",
+        "10.1.2.3-beta",
+        "100.12.1.1",
+        "std::fd00",
+    ],
+)
 def test_other_numbers_are_no_address(arg):
     assert mcp_class({"command": "npx", "args": [arg]})[0] is SyncClass.SYNC
 
