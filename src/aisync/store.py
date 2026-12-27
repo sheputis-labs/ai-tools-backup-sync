@@ -15,6 +15,7 @@ from pathlib import Path
 
 import tomlkit
 
+from .keys import KeyMap
 from .machine import Machine
 from .model import Item, SyncClass
 from .variables import check_name
@@ -58,6 +59,7 @@ class Rules:
     roles: list[str] = field(default_factory=list)
     accepted: list[Decision] = field(default_factory=list)
     choices: list[Choice] = field(default_factory=list)
+    keymaps: list[KeyMap] = field(default_factory=list)
 
     @classmethod
     def read(cls, data: Mapping) -> "Rules":
@@ -79,6 +81,15 @@ class Rules:
                     )
                     for r in data.get("class", [])
                 ],
+                [
+                    KeyMap(
+                        r["tool"],
+                        r["system"],
+                        dict(r.get("modifiers", {})),
+                        dict(r.get("keys", {})),
+                    )
+                    for r in data.get("keymap", [])
+                ],
             )
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise StoreError(f"a rule is not valid: {error}") from None
@@ -99,6 +110,15 @@ class Rules:
             "variables": self.variables,
             "accept": accepted,
             "class": choices,
+            "keymap": [
+                {
+                    "tool": m.tool,
+                    "system": m.system,
+                    "modifiers": dict(m.modifiers),
+                    "keys": dict(m.keys),
+                }
+                for m in self.keymaps
+            ],
         }
 
 
@@ -155,6 +175,18 @@ class Store:
     def accept(self, decision: Decision, *, shared: bool) -> None:
         if not self.accepts(decision):
             (self.shared if shared else self.local).accepted.append(decision)
+
+    def keymap(self, tool: str, system: str) -> KeyMap | None:
+        maps = (m for m in self.shared.keymaps if (m.tool, m.system) == (tool, system))
+        return next(maps, None)
+
+    def confirm(self, keymap: KeyMap) -> None:
+        """Confirm a key map. New keys join the map that exists."""
+        old = self.keymap(keymap.tool, keymap.system)
+        if old:
+            self.shared.keymaps.remove(old)
+            keymap = replace(keymap, modifiers=old.modifiers, keys={**old.keys, **keymap.keys})
+        self.shared.keymaps.append(keymap)
 
     def choose(
         self, item: Item, cls: SyncClass, role: str = "", systems: tuple[str, ...] = ()

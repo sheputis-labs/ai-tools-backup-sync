@@ -9,6 +9,7 @@ from . import checks
 from .content import files_of, pieces, value_of
 from .findings import SYSTEMS, Finding, Severity
 from .inventory import collect
+from .keycheck import key_findings
 from .machine import Machine
 from .markers import collect_markers, marker_pattern
 from .model import Item, SyncClass
@@ -39,9 +40,9 @@ def analyze(
     store: Store,
     targets: Iterable[str] = SYSTEMS,
     profiles: Iterable[Profile] = (),
-    which: Callable[[str], object] = shutil.which,
+    which: Callable[[str], object] | None = None,
 ) -> Report:
-    targets = tuple(targets)
+    targets, which = tuple(targets), which or machine.which
     variables = Variables.of(machine, {k: v for k, v in store.variables().items() if v})
     kinds = collect_markers(machine, store.markers)
     pattern = marker_pattern(kinds)
@@ -85,6 +86,7 @@ def analyze(
         for program in checks.programs_of(item, parts, lines):
             needs.setdefault(program, []).append(item)
     found += checks.file_names(names)
+    found += key_findings(machine, store, items)
     found += _programs(needs, machine, targets, profiles, which)
     found += _versions(items, machine, profiles, which)
     _sort(report, store, _for_targets(found, targets, profiles))

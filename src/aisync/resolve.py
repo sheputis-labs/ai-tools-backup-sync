@@ -4,6 +4,9 @@ from collections.abc import Callable
 
 from .analysis import Report, analyze
 from .findings import SYSTEMS, Finding, Severity
+from .inventory import collect
+from .keycheck import tool_bindings
+from .keys import propose
 from .machine import Machine
 from .model import Item, SyncClass
 from .store import Store, StoreError
@@ -34,7 +37,7 @@ def resolve(
         for finding in analyze(machine, store).findings:
             # An earlier answer can cover this finding too.
             if finding.severity is not Severity.INFO and not store.accepts(finding.decision):
-                _finding(store, finding, ask, say)
+                _finding(machine, store, finding, ask, say)
                 store.save()
     except (Stop, EOFError):
         say("Stopped. The answers so far are stored.")
@@ -61,7 +64,7 @@ def _item(store: Store, item: Item, ask, say) -> None:
         store.choose(item, CLASS_ANSWERS[answer][1])
 
 
-def _finding(store: Store, finding: Finding, ask, say) -> None:
+def _finding(machine: Machine, store: Store, finding: Finding, ask, say) -> None:
     say(f"\n{finding.severity}: {finding.place}\n  {finding.message}")
     if finding.targets:
         say("  Systems: " + ", ".join(finding.targets))
@@ -74,6 +77,9 @@ def _finding(store: Store, finding: Finding, ask, say) -> None:
         options["o"] = "sync the item only to: " + ", ".join(others)
     if finding.check == "path" and not finding.item.link_target:
         options["v"] = "use a path variable"
+    if finding.proposal == "key map":
+        options.pop("o", None)
+        options["p"] = "use a key map"
     options["m"] = "keep the item on this machine"
     options["c"] = "keep the item local, it belongs to an account or a client"
     answer = _choose(options, ask, say)
@@ -82,11 +88,25 @@ def _finding(store: Store, finding: Finding, ask, say) -> None:
     elif answer == "o":
         limit = tuple(s for s in finding.item.systems or SYSTEMS if s in others)
         store.choose(finding.item, SyncClass.SYNC, finding.item.role, limit)
+    elif answer == "p":
+        _keymap(machine, store, finding, ask, say)
     elif answer in ("m", "c"):
         cls = SyncClass.MACHINE if answer == "m" else SyncClass.ACCOUNT
         store.choose(finding.item, cls)
     elif answer == "v":
         _variable(store, finding, ask, say)
+
+
+def _keymap(machine: Machine, store: Store, finding: Finding, ask, say) -> None:
+    items = [i for group in collect(machine).values() for i in store.apply(group or [])]
+    _, bindings = tool_bindings(machine, items)[finding.item.tool]
+    target = finding.targets[0]
+    keymap = propose(bindings, target)
+    say(f"  Proposed keys for {finding.item.tool} on {target}:")
+    for old, new in keymap.keys.items():
+        say(f"    {old}  ->  {new or 'left out, no free key'}")
+    if ask("  Use this map? [y/N] ").strip().lower() == "y":
+        store.confirm(keymap)
 
 
 def _variable(store: Store, finding: Finding, ask, say) -> None:
