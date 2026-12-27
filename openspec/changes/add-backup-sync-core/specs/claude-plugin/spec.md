@@ -29,6 +29,10 @@ The plugin MUST NOT approve executable content, conflicts, or `block` findings f
 - **WHEN** an agent runs `aisync pull` in a terminal that it controls
 - **THEN** the CLI asks nothing and leaves out each item that needs an answer
 
+#### Scenario: Agent gives an account item the class sync
+- **WHEN** an agent runs `aisync classify` with the class `sync` for an item that belongs to an account
+- **THEN** the CLI refuses, and says that the user must run the command in a terminal
+
 ### Requirement: No secrets in a session
 The plugin MUST NOT ask for a secret or for the Master Password. CLI output for the plugin MUST NOT contain a secret value.
 

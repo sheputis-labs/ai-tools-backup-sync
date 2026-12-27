@@ -476,6 +476,8 @@ def run_classify(args: argparse.Namespace) -> int:
     with _engine().lock():
         store = Store.open(machine)
         item = _find(machine, store, args.item)
+        if item.cls is SyncClass.ACCOUNT and args.cls == SyncClass.SYNC:
+            terminal.require("this item belongs to an account, and it would leave this machine")
         store.choose(item, SyncClass(args.cls))
         store.save()
     print(f"{item.place}: {args.cls}")
@@ -484,6 +486,7 @@ def run_classify(args: argparse.Namespace) -> int:
 
 def run_marker(_: argparse.Namespace) -> int:
     """The term comes from a prompt, so that it does not stay in the shell history."""
+    _terminal("marker")
     term = input("Term, for example a client name: ").strip()
     if len(term) < SHORTEST:
         raise StoreError(f"a term needs at least {SHORTEST} characters")

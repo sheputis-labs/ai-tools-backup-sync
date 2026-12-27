@@ -15,6 +15,7 @@ from test_sync import box, history, origin, pair  # noqa: F401
 from aisync import cli, notice, secretcli, sync, terminal
 from aisync.extensions import MARKET
 from aisync.machine import Machine
+from aisync.repository import FETCHED, RepositoryError
 from aisync.sync import Engine
 
 ROOT = Path(__file__).parent.parent
@@ -133,11 +134,29 @@ def test_the_fetch_runs_in_its_own_process(pair, monkeypatch):  # noqa: F811
     assert options["stdout"] == options["stdin"] == options["stderr"] == subprocess.DEVNULL
     assert ("creationflags" in options) if os.name == "nt" else options["start_new_session"]
     assert not notice.is_old(pair[0].engine().repository)
-    file = pair[0].engine().repository.folder / ".git/FETCH_HEAD"
+    repository = pair[0].engine().repository
     past = (datetime.now() - timedelta(hours=1)).timestamp()
-    if file.exists():
-        os.utime(file, (past, past))
-        assert notice.is_old(pair[0].engine().repository)
+    os.utime(repository.folder / FETCHED, (past, past))
+    assert notice.is_old(repository)
+    last = repository.last_fetch
+    monkeypatch.undo()
+    repository.git("remote", "set-url", "origin", str(repository.folder / "nothing"))
+    with pytest.raises(RepositoryError):
+        repository.fetch()
+    assert repository.last_fetch == last  # a failed fetch is no news
+
+
+def test_an_agent_cannot_send_an_account_item(box, monkeypatch, capsys):  # noqa: F811
+    one = box("one")
+    server = {"command": "npx", "args": ["https://mcp.acme.internal/x"]}
+    one.settings(model="opus")
+    one.write(".claude.json", {"mcpServers": {"corp": server}})
+    monkeypatch.setattr(cli, "_machine", lambda: one.machine)
+    assert cli.main(["classify", "claude/.claude.json > mcpServers > corp", "sync"]) == 2
+    assert "belongs to an account" in capsys.readouterr().err
+    assert cli.main(["marker"]) == 2
+    monkeypatch.setattr(terminal, "attended", lambda: True)
+    assert cli.main(["classify", "claude/.claude.json > mcpServers > corp", "sync"]) == 0
 
 
 def test_a_command_waits_for_a_short_fetch(pair, monkeypatch):  # noqa: F811
