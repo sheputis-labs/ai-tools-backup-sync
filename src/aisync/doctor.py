@@ -1,9 +1,9 @@
 """Check the programs and the keychain that aisync needs. Nothing changes."""
 
-import shutil
 import subprocess
 from dataclasses import dataclass
 
+from .programs import find
 from .secretstore import system_keychain
 
 
@@ -25,17 +25,17 @@ def _run(*command: str) -> tuple[bool, str]:
 
 
 def run_checks() -> list[Check]:
-    checks = []
+    checks, programs = [], {}
     for name, purpose, argument in (
         ("git", "push and pull", "--version"),
         ("gh", "GitHub storage", "--version"),
         ("gitleaks", "the secret scan before a push", "version"),
     ):
-        path = shutil.which(name)
+        path = programs[name] = find(name)
         ok, detail = _run(path, argument) if path else (False, "not installed")
         checks.append(Check(name, ok, detail if ok else f"{detail}, needed for {purpose}"))
     if checks[1].ok:
-        ok, _ = _run("gh", "auth", "status", "--active")
+        ok, _ = _run(programs["gh"], "auth", "status", "--active")
         checks.append(Check("gh sign-in", ok, "signed in" if ok else "run: gh auth login"))
     checks.append(_keychain())
     return checks

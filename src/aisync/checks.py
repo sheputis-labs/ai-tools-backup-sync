@@ -21,7 +21,7 @@ from .shell import (
     without_comments,
 )
 from .variables import without_tokens
-from .visibility import PRIVATE_NAME
+from .visibility import private_host
 
 BLOCK, WARN, INFO = Severity.BLOCK, Severity.WARN, Severity.INFO
 NOT_MAC, NOT_LINUX, NOT_WINDOWS = ("linux", "windows"), ("macos", "windows"), ("macos", "linux")
@@ -143,7 +143,7 @@ def private_hosts(piece: Piece) -> Iterator[Finding]:
     """A command that names a host of one network, for example of an employer."""
     if piece.item.file != "claude/settings.json" or not piece.structured:
         return
-    if match := PRIVATE_NAME.search(piece.text):
+    if match := private_host(piece.text):
         where = _at(piece, match.start())
         text = "names a host that only one network knows"
         yield Finding(

@@ -479,6 +479,10 @@ class Writer:
 
 
 def _change(data: Any, key: tuple[str, ...], value: Any) -> None:
+    if not key:  # the complete file
+        data.clear()
+        data.update({} if value is MISSING else value)
+        return
     top, parents = data, key[:-1]
     for part in parents:
         if not isinstance(data.get(part), Mapping):
@@ -514,6 +518,8 @@ def execute(write: Write, snapshot: Snapshot, copies: dict[str, str]) -> None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 replace_file(path, new, executable=write.executable, private=write.private)
         snapshot.done(path, fingerprint_of(path), made)
+    except UnicodeError:
+        raise WriteError("the content is not valid text") from None
     except PermissionError:
         raise WriteError("no access, or another program has the file open") from None
     except OSError as error:

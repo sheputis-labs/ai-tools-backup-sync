@@ -13,6 +13,8 @@ from .repository import Repository
 from .store import SYNCED, Connection, Store, StoreError, rules_kind
 
 NAMES = {"portable": "ai-tools-config", "private": "ai-tools-config-private"}
+# `ssh://git@host` holds a name only, and that is fine.
+_PASSWORD = re.compile(r"https?://[^/]*@|[a-z][\w+.-]*://[^/@]*:[^/]*@", re.I)
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
 
@@ -97,7 +99,7 @@ class Connector:
 
     def read_only(self, url: str) -> Connection:
         """For a deploy key or another credential that git already has."""
-        if url.startswith("-") or "::" in url or re.match(r"https?://[^/]*@", url):
+        if url.startswith("-") or "::" in url or _PASSWORD.match(url):
             raise InitStopped("this address is not valid. It must not hold a password")
         self._free("portable")
         connection = Connection(url)

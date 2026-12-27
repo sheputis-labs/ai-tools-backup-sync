@@ -7,6 +7,8 @@ from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from .programs import required
+
 SUFFIXES = {".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2"}
 _KEYS = {"font", "ui_font"}
 _FAMILY_IDS = {1, 4, 16}  # family, full name, typographic family
@@ -32,7 +34,7 @@ def installed(os_name: str, home: Path, env: Mapping[str, str]) -> set[str] | No
     found = names_in(_folders(os_name, home, env))
     if os_name in ("linux", "wsl"):
         try:
-            command = ["fc-list", ":", "family"]
+            command = [required("fc-list"), ":", "family"]
             done = subprocess.run(command, capture_output=True, timeout=20, check=False)
             listed = done.stdout.decode("utf-8", "replace").replace("\n", ",").split(",")
             found |= {name.strip().lower() for name in listed if name.strip()}

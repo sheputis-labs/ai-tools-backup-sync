@@ -2,7 +2,6 @@
 
 import os
 import platform
-import shutil
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -10,6 +9,7 @@ from functools import cache
 from pathlib import Path
 
 from .fonts import installed
+from .programs import find
 
 
 def current_os() -> str:
@@ -34,7 +34,7 @@ class Machine:
     def current(cls) -> "Machine":
         system, home, env = current_os(), Path.home(), dict(os.environ)
         found = cache(lambda: installed(system, home, env))
-        return cls(system, home, env, platform.node(), shutil.which, fonts=found)
+        return cls(system, home, env, platform.node(), find, fonts=found)
 
     def expand(self, text: str) -> Path:
         """Expand `~`, the home variables, and %APPDATA% without a shell."""
