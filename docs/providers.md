@@ -174,6 +174,7 @@ This applies to all three tools.
 - `aisync secrets forget NAME` removes a stored value from this machine, for example a value that is no secret.
 - `aisync secrets fill` asks for the values that are still missing, also after a restore from an archive.
 - `aisync secrets backup` writes an encrypted vault for your private repository. Your Master Password opens it, and nobody can recover that password. The public `age` program opens the vault too.
+- `aisync secrets new-vault` replaces a vault whose password is lost. The new vault holds the values of this machine.
 - Sign-in credentials never go to the repository or the vault.
 
 ## Claude Code

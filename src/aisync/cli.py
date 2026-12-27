@@ -140,7 +140,7 @@ def _parser() -> argparse.ArgumentParser:
     classify.add_argument("cls", metavar="class", choices=[c.value for c in SyncClass])
     add("marker", run_marker, "add a term that must not leave this machine")
     secrets = add("secrets", run_secrets, "manage secret values and the vault")
-    actions = ("list", "fill", "backup", "change-password", "forget")
+    actions = ("list", "fill", "backup", "change-password", "new-vault", "forget")
     secrets.add_argument("action", choices=actions)
     secrets.add_argument("name", nargs="?", default="", help="the secret to forget")
     add("doctor", doctor, "check the programs that aisync needs")
@@ -468,7 +468,8 @@ def run_secrets(args: argparse.Namespace) -> int:
     report = analyze(machine, store, known=known)
     values = known | {s.name: s.value for s in report.secrets if s.value not in known.values()}
     purposes = {s.name: s.purpose for s in report.secrets} | secrets.purposes
-    return 0 if secretcli.backup(store, values, purposes) else 1
+    fresh = args.action == "new-vault"
+    return 0 if secretcli.backup(store, values, purposes, fresh=fresh) else 1
 
 
 def run_classify(args: argparse.Namespace) -> int:

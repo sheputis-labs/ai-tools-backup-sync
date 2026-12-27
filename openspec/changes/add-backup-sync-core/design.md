@@ -267,7 +267,7 @@ aisync notice               print the line for the start of a session, for the p
 aisync diff [item]          show differences in portable form
 aisync undo                 bring back the files of the last pull or restore
 aisync export | restore     write or read an archive file
-aisync secrets list | fill | backup | change-password | forget NAME
+aisync secrets list | fill | backup | change-password | new-vault | forget NAME
 aisync doctor               check the programs that aisync needs
 ```
 

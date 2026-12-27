@@ -362,6 +362,22 @@ def test_password_change(mac):
     assert "git history" in said[-1]
 
 
+def test_a_new_vault_replaces_one_with_a_lost_password(mac):
+    store, said = Store.open(mac), []
+    file = secretcli.vault_file(store)
+    vault.save(file, {"OLD": Entry("VALUE-1")}, PASSWORD + "lost")
+    old = file.read_bytes()
+    values = {"A": "VALUE-2"}
+    options = {"say": said.append, "fresh": True}
+    assert not secretcli.backup(store, values, {}, prompts(), prompts(""), **options)
+    assert file.read_bytes() == old
+    ask = prompts(PASSWORD, PASSWORD)
+    assert secretcli.backup(store, values, {}, ask, prompts("y", "n"), **options)
+    assert vault.unseal(file.read_bytes(), PASSWORD)["A"].value == "VALUE-2"
+    assert "only in the old vault is then lost" in "".join(said)
+    assert "VALUE-" not in "".join(said)
+
+
 def test_no_vault_without_consent(mac):
     store = Store.open(mac)
     assert not secretcli.backup(store, {"A": "1"}, {}, prompts(), prompts(""), lambda t: None)

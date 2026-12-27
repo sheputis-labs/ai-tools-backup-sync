@@ -150,13 +150,19 @@ def backup(
     ask: Ask = hidden,
     confirm: Ask = input,
     say=print,
+    *,
+    fresh: bool = False,
 ) -> bool:
+    """`fresh` replaces a vault whose password is lost."""
     if not values:
         say("No secret was found, so there is nothing to back up.")
         return False
     file = vault_file(store)
     vault: Vault = {}
-    if file.is_file():
+    if fresh and file.is_file():
+        say("The new vault replaces the old one. It holds only the values of this machine.")
+        say("A value that is only in the old vault is then lost.")
+    if file.is_file() and not fresh:
         vault, password = vaults.open_with_tries(file.read_bytes(), ask)
     else:
         say(f"This creates an encrypted vault with {len(values)} secrets:")
