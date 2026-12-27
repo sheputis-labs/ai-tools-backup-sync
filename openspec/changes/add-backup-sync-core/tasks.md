@@ -20,19 +20,20 @@
 
 ## 3. Rules and rendering
 
-- [ ] 3.1 Write path variables with longest match, symlink resolution, and escape of placeholder text
-- [ ] 3.2 Write capture and render, with the round trip check
-- [ ] 3.3 Write the layers for operating system, role, and machine, with write-back to the correct layer
-- [ ] 3.4 Write the rule store in `aisync.toml` and the machine profiles
+- [x] 3.1 Write path variables with longest match, symlink resolution, and escape of placeholder text
+- [x] 3.2 Write capture and render, with the round trip check
+- [x] 3.3 Write the layers for operating system, role, and machine, with write-back to the correct layer
+- [x] 3.4 Write the rule store in `aisync.toml` and the machine profiles
 
 ## 4. Analysis
 
-- [ ] 4.1 Write the finding model, severities, `check`, `--target`, and `--json`
-- [ ] 4.2 Write the checks for paths and machine-specific values
-- [ ] 4.3 Write the checks for shells, scripts, line endings, file names, programs, and versions
-- [ ] 4.4 Write `aisync resolve`
-- [ ] 4.5 Write the account classes, the marker list, and the marker scan
-- [ ] 4.6 Turn each row of "Findings on the first machine" in `docs/config-inventory.md` into a test
+- [x] 4.1 Write the finding model, severities, `check`, `--target`, and `--json`
+- [x] 4.2 Write the checks for paths and machine-specific values
+- [x] 4.3 Write the checks for shells, scripts, line endings, file names, programs, and versions
+- [x] 4.4 Write `aisync resolve`
+- [x] 4.5 Write the account classes, the marker list, and the marker scan
+- [x] 4.6 Turn the rows of `docs/portability-cases.md` into tests, without the two rows that need groups 8 and 9
+- [x] 4.7 Add `docs/providers.md` with generated rule tables, and a test that keeps them current
 
 ## 5. Key bindings
 

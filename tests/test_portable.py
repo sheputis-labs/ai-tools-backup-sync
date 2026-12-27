@@ -41,7 +41,8 @@ def test_windows_forms():
     text = r'"C:\Users\Jo\.claude\s.sh" C:/Users/Jo/x D:\Code. C:\Users\John'
     portable = capture_text(text, WINDOWS)
     assert portable == (
-        '"${aisync:back:claude_home/s.sh}" ${aisync:home}/x ${aisync:back:projects}. C:\\Users\\John'
+        '"${aisync:back:claude_home/s.sh}" ${aisync:home}/x '
+        "${aisync:back:projects}. C:\\Users\\John"
     )
     assert WINDOWS.render(portable) == text
     assert MAC.render(portable).startswith('"/Users/jo/.claude/s.sh" /Users/jo/x /srv/code.')

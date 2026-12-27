@@ -5,30 +5,56 @@ import json
 import sys
 
 from . import __version__
+from .analysis import Report, analyze
 from .doctor import run_checks
+from .findings import SYSTEMS, Severity
 from .inventory import TOOLS, collect
 from .machine import Machine
+from .markers import SHORTEST
 from .model import Item, SyncClass
+from .resolve import resolve
+from .store import Profile, Store, StoreError
+from .variables import VariableError
 
 
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    args = _parser().parse_args(argv)
+    try:
+        return args.run(args)
+    except (StoreError, VariableError) as error:
+        print(f"aisync: {error}", file=sys.stderr)
+        return 2
+
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="aisync", description=__doc__)
     parser.add_argument("--version", action="version", version=f"aisync {__version__}")
-    commands = parser.add_subparsers(dest="command", required=True)
-    inventory = commands.add_parser("inventory", help="list the configuration items")
-    inventory.add_argument("--json", action="store_true", help="print JSON")
+    commands = parser.add_subparsers(required=True, metavar="command")
+
+    def add(name: str, run, text: str) -> argparse.ArgumentParser:
+        command = commands.add_parser(name, help=text)
+        command.set_defaults(run=run)
+        return command
+
+    inventory = add("inventory", show_inventory, "list the configuration items")
     inventory.add_argument("--all", action="store_true", help="include items that never sync")
-    commands.add_parser("doctor", help="check the programs that aisync needs")
-    args = parser.parse_args(argv)
-    if args.command == "doctor":
-        return doctor()
-    return show_inventory(as_json=args.json, everything=args.all)
+    check = add("check", show_check, "find content that breaks on another machine")
+    check.add_argument("--target", choices=(*SYSTEMS, "wsl"), help="check one operating system")
+    for command in (inventory, check):
+        command.add_argument("--json", action="store_true", help="print JSON")
+    add("resolve", run_resolve, "decide each open finding and undecided item")
+    classify = add("classify", run_classify, "set the class of one item")
+    classify.add_argument("item", help='for example "claude/settings.json > env > NAME"')
+    classify.add_argument("cls", metavar="class", choices=[c.value for c in SyncClass])
+    add("marker", run_marker, "add a term that must not leave this machine")
+    add("doctor", doctor, "check the programs that aisync needs")
+    return parser
 
 
-def doctor() -> int:
+def doctor(_: argparse.Namespace) -> int:
     checks = run_checks()
     for check in checks:
         state = "ok" if check.ok else ("missing" if check.required else "note")
@@ -36,13 +62,14 @@ def doctor() -> int:
     return 0 if all(c.ok or not c.required for c in checks) else 1
 
 
-def show_inventory(*, as_json: bool, everything: bool) -> int:
-    tools = collect(Machine.current())
+def show_inventory(args: argparse.Namespace) -> int:
+    machine = Machine.current()
+    store = Store.open(machine)
     shown = {
-        name: None if items is None else [i for i in items if everything or _visible(i)]
-        for name, items in tools.items()
+        name: None if items is None else [i for i in store.apply(items) if args.all or _visible(i)]
+        for name, items in collect(machine).items()
     }
-    if as_json:
+    if args.json:
         data = {n: None if i is None else [x.to_dict() for x in i] for n, i in shown.items()}
         print(json.dumps(data, indent=2))
         return 0
@@ -59,6 +86,85 @@ def show_inventory(*, as_json: bool, everything: bool) -> int:
             for item in group:
                 print(f"    {_label(item)}")
         print()
+    return 0
+
+
+def show_check(args: argparse.Namespace) -> int:
+    machine = Machine.current()
+    store = Store.open(machine)
+    if args.target:
+        report = analyze(machine, store, (args.target,))
+    else:
+        folder = store.private / "machines"
+        profiles = [Profile.load(f) for f in sorted(folder.glob("*.toml"))]
+        report = analyze(machine, store, SYSTEMS, profiles)
+    if args.json:
+        print(json.dumps(_report_data(report), indent=2))
+    else:
+        _print_report(report)
+    return 1 if report.blocked else 0
+
+
+def _report_data(report: Report) -> dict:
+    return {
+        "checked": report.checked,
+        "findings": [f.to_dict() for f in report.findings],
+        "accepted": len(report.accepted),
+        "undecided": [i.place for i in report.undecided],
+        "local_only": [i.place for i in report.local_only],
+    }
+
+
+def _print_report(report: Report) -> None:
+    for severity in Severity:
+        group = report.of(severity)
+        if group:
+            print(f"{severity} ({len(group)})")
+        for finding in group:
+            systems = f" [{', '.join(finding.targets)}]" if finding.targets else ""
+            print(f"  {finding.place}\n    {finding.message}{systems}")
+    print(
+        f"{report.checked} items checked, {len(report.findings)} findings, "
+        f"{len(report.accepted)} accepted, {len(report.undecided)} undecided, "
+        f"{len(report.local_only)} local only"
+    )
+    if report.undecided or report.of(Severity.BLOCK) or report.of(Severity.WARN):
+        print("To decide: aisync resolve")
+
+
+def run_resolve(_: argparse.Namespace) -> int:
+    if not sys.stdin.isatty():
+        print("aisync: resolve needs a terminal", file=sys.stderr)
+        return 2
+    machine = Machine.current()
+    print()
+    _print_report(resolve(machine, Store.open(machine)))
+    return 0
+
+
+def run_classify(args: argparse.Namespace) -> int:
+    machine = Machine.current()
+    store = Store.open(machine)
+    items = [i for group in collect(machine).values() for i in group or []]
+    item = next((i for i in items if i.place == args.item), None)
+    if item is None:
+        raise StoreError(f"no such item: {args.item}")
+    store.choose(item, SyncClass(args.cls))
+    store.save()
+    print(f"{item.place}: {args.cls}")
+    return 0
+
+
+def run_marker(_: argparse.Namespace) -> int:
+    """The term comes from a prompt, so that it does not stay in the shell history."""
+    store = Store.open(Machine.current())
+    term = input("Term, for example a client name: ").strip()
+    if len(term) < SHORTEST:
+        raise StoreError(f"a term needs at least {SHORTEST} characters")
+    if term.lower() not in (m.lower() for m in store.markers):
+        store.markers.append(term)
+        store.save()
+    print(f"{len(store.markers)} of your own terms are stored on this machine")
     return 0
 
 

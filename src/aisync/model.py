@@ -25,6 +25,7 @@ class Item:
     link_target: str = ""
     install: str = ""  # command that installs a `reinstall` item
     role: str = ""  # only machines with this role get the item
+    systems: tuple[str, ...] = ()  # only these operating systems get the item
     locked: bool = False  # can hold credentials, so the class cannot change
     error: str = ""  # the file does not parse
 

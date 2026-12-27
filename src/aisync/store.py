@@ -49,6 +49,7 @@ class Choice:
     key: tuple[str, ...]
     cls: SyncClass
     role: str = ""
+    systems: tuple[str, ...] = ()
 
 
 @dataclass
@@ -70,7 +71,11 @@ class Rules:
                 ],
                 [
                     Choice(
-                        r["item"], tuple(r.get("key", ())), SyncClass(r["class"]), r.get("role", "")
+                        r["item"],
+                        tuple(r.get("key", ())),
+                        SyncClass(r["class"]),
+                        r.get("role", ""),
+                        tuple(r.get("systems", ())),
                     )
                     for r in data.get("class", [])
                 ],
@@ -86,6 +91,7 @@ class Rules:
         choices = [
             {"item": c.item, "key": list(c.key), "class": c.cls.value}
             | ({"role": c.role} if c.role else {})
+            | ({"systems": list(c.systems)} if c.systems else {})
             for c in self.choices
         ]
         return {
@@ -150,7 +156,9 @@ class Store:
         if not self.accepts(decision):
             (self.shared if shared else self.local).accepted.append(decision)
 
-    def choose(self, item: Item, cls: SyncClass, role: str = "") -> None:
+    def choose(
+        self, item: Item, cls: SyncClass, role: str = "", systems: tuple[str, ...] = ()
+    ) -> None:
         if item.locked:
             raise StoreError("this item can hold credentials, so its class cannot change")
         if role and role not in (*self.shared.roles, *self.local.roles):
@@ -158,7 +166,7 @@ class Store:
         for rules in (self.shared, self.local):
             rules.choices = [c for c in rules.choices if (c.item, c.key) != (item.file, item.key)]
         rules = self.local if cls in LOCAL_CLASSES else self.shared
-        rules.choices.append(Choice(item.file, item.key, cls, role))
+        rules.choices.append(Choice(item.file, item.key, cls, role, systems))
 
     def apply(self, items: list[Item]) -> list[Item]:
         """Put the choices of the user on the inventory. A local choice wins."""
@@ -167,7 +175,13 @@ class Store:
         for item in items:
             choice = choices.get((item.file, item.key))
             if choice and not item.locked:
-                item = replace(item, cls=choice.cls, role=choice.role, note="your choice")
+                item = replace(
+                    item,
+                    cls=choice.cls,
+                    role=choice.role,
+                    systems=choice.systems,
+                    note="your choice",
+                )
             result.append(item)
         return result
 

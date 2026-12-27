@@ -14,7 +14,7 @@ context: |
   Constraints: no plain secret leaves the machine, no live file changes without a snapshot,
   no executable content from another machine runs without approval,
   tests use fake home directories and make no network calls.
-  docs/config-inventory.md lists what each tool stores. docs/options-analysis.md holds the
+  docs/providers.md lists what syncs for each tool. Update it with each change to the rules. docs/options-analysis.md holds the
   options that were compared. docs/roadmap.md lists later changes.
   Writing style for artifacts: plain English, short sentences, active voice,
   no contractions, no semicolons or em-dashes.
