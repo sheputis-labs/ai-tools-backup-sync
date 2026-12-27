@@ -521,6 +521,17 @@ def test_what_arrives_is_checked_for_this_machine(box):  # noqa: F811
     assert "needs invented-program, which is not installed" in two.text
 
 
+def test_an_own_script_is_no_missing_program(box):  # noqa: F811
+    one, two = box("one"), box("two")
+    one.write(".claude/statusline.sh", "#!/bin/sh\n")
+    script = f"{one.home.as_posix()}/.claude/statusline.sh"
+    one.settings(statusLine={"type": "command", "command": script})
+    one.push()
+    two.pull()
+    assert "statusline.sh" in two.text
+    assert "is not installed" not in two.text and "home folder of another" not in two.text
+
+
 def test_status_names_the_open_items(pair):  # noqa: F811
     one, _ = pair
     one.settings(newKey=1)

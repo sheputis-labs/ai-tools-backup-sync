@@ -141,9 +141,12 @@ def analyze(
 
 
 def arriving(
-    machine: Machine, store: Store, file: str, key: tuple[str, ...], value: Any
+    machine: Machine, store: Store, file: str, key: tuple[str, ...], value: Any, live: Any
 ) -> Iterator[str]:
-    """Problems on this machine with content that a pull or a restore brings."""
+    """Problems on this machine with content that a pull or a restore brings.
+
+    `live` is the value with the real folders of this machine.
+    """
     tool, _, path = file.partition("/")
     item = Item(tool, path, SyncClass.SYNC, key=key, executable=True)
     if isinstance(value, Blob):
@@ -151,7 +154,7 @@ def arriving(
         lines: list[str] = []
     else:
         parts = [Piece(item, text, key=place) for place, text in strings(value, key)]
-        lines = list(extensions.commands_in({key[-1] if key else "": value}))
+        lines = list(extensions.commands_in({key[-1] if key else "": live}))
     found = list(checks.commands(item, lines))
     for piece in parts:
         found += [*checks.paths(piece, piece.text), *checks.scripts(piece)]

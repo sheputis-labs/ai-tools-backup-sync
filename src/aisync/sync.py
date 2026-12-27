@@ -912,9 +912,10 @@ class Engine:
         servers |= {i.key[1] for i in claude if i.key[:1] == ("mcpServers",)}
         servers = {server_id(name) for name in servers}
         for unit in wanted:
+            shown = as_shown(target, unit, view.values)
             for file, value in target.under(unit):
-                place = label((file, unit[1]))
-                for text in arriving(self.machine, self.store, file, unit[1], value):
+                place, live = label((file, unit[1])), shown.get((file, unit[1]))
+                for text in arriving(self.machine, self.store, file, unit[1], value, live):
                     self.say(f"    {place}: {text}")
                 value = {unit[1][-1]: value} if unit[1] else value
                 for text in self._missing(file, value, servers):
