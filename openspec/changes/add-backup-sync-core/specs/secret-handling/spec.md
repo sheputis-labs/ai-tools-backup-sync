@@ -19,6 +19,10 @@ The system SHALL scan each item for secrets before it writes to the repository o
 - **WHEN** a place in the repository holds a placeholder, and a push sends plain text for it
 - **THEN** the plan names the place and the secret, and without a terminal the item stays on the machine
 
+#### Scenario: New name for a file that held a secret
+- **WHEN** a push deletes a file with a placeholder and adds a similar file with plain text in this place
+- **THEN** the plan names the new file and the secret, and without a terminal the new file stays on the machine
+
 #### Scenario: Secret that is a number
 - **WHEN** a value with a clear secret name, such as `password`, is a JSON or TOML number
 - **THEN** the finding has severity `block` and tells the user to write the value in quotes

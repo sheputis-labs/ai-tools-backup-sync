@@ -879,3 +879,71 @@ def test_the_note_of_an_item_that_moves_goes_away(one, two, hub):
     assert not note.exists()
     for end in ("", "-private"):
         assert b"zq7xk" not in history(hub.path(f"me/ai-tools-config{end}"))
+
+
+@pytest.fixture
+def both(one, two, hub):
+    """The second machine has both repositories, and a short value for the secret. The value is
+    in one text only, so nothing else tells that it is a secret."""
+    server(one, "long-tok-1")
+    one.write(".claude/rules/client.md", "Rules\nThe login is long-tok-1 today.\n")
+    one.side().push(yes=True)
+    two.answers = {"hidden": "zq7xk"}
+    two.side().pull()
+    two.init("private")
+    two.write(".claude/rules/own.md", "Mine\n")
+    to_private(two, "claude/rules/own.md")
+    two.side(True).push(yes=True)
+    return one, two
+
+
+def push_both(machine) -> None:
+    for private in (False, True):
+        machine.side(private).push(yes=True)
+
+
+def assert_safe(hub, *lines: str) -> None:
+    for end in ("", "-private"):
+        assert b"zq7xk" not in history(hub.path(f"me/ai-tools-config{end}"))
+    private = commit_files(hub.path("me/ai-tools-config-private"))
+    assert all(line.replace("zq7xk", "${aisync:secret:DB_TOKEN}") in private for line in lines)
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_a_line_that_moves_to_the_other_repository(both, hub, interactive):
+    _, two = both
+    note = Store.open(two.machine).folder / "moved.json"
+    two.interactive = interactive
+    two.write(".claude/rules/client.md", "Rules\n")
+    two.side().push(yes=True)
+    assert note.exists() and "zq7xk" not in note.read_text()
+    two.side(True).push(yes=True)  # it has nothing to push, so the note stays
+    two.write(".claude/rules/own.md", "Mine\nThe login is zq7xk today.\n")
+    push_both(two)
+    assert_safe(hub, "The login is zq7xk today.")
+    assert not note.exists()
+
+
+def test_a_private_file_with_a_new_name(both, hub):
+    _, two = both
+    (two.home / ".claude/rules/client.md").rename(two.home / ".claude/rules/new.md")
+    to_private(two, "claude/rules/new.md")
+    push_both(two)
+    assert_safe(hub, "The login is zq7xk today.")
+
+
+def test_a_private_item_that_was_portable_for_some_time(both, hub):
+    one, two = both
+    place, file = "claude/rules/own.md", ".claude/rules/own.md"
+    two.write(".claude/rules/client.md", "Rules\n")
+    choose(two, place, SyncClass.SYNC)
+    two.side().push(yes=True)  # the private repository keeps its old text
+    one.side().pull()
+    one.write(file, "Mine\nThe key: long-tok-1.\n")
+    choose(one, place, SyncClass.SYNC)
+    one.side().push(yes=True)
+    two.side().pull()
+    assert (two.home / file).read_text() == "Mine\nThe key: zq7xk.\n"
+    to_private(two, place)
+    push_both(two)
+    assert_safe(hub, "The key: zq7xk.")

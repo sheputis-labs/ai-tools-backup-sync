@@ -154,19 +154,20 @@ def keep_names(state: State, base: State, known: Mapping[str, str], other: State
     """A place that did not change keeps its secrets from the last sync. An item can come from
     the `other` repository, so the last sync of that one counts too."""
     lines, texts = Lines(known), {}
-    for side in (other, base):
-        texts |= {file: blob.text or "" for file, blob in side.files.items()}
+    for side in (base, other):  # the lines of both count, also for a file that both have
+        for file, blob in side.files.items():
+            if needed(text := blob.text or ""):
+                lines.add(text)
+            texts.setdefault(file, text)
         for data in side.data.values():
             for _, text in strings(data):
                 lines.add(text, whole=False)
-    held = [file for file, text in texts.items() if needed(text)]
-    for file in held:
-        lines.add(texts[file])
     for file, data in state.data.items():
         if data != base.data.get(file):
             state.data[file] = lines.table(data, _joined(base.data.get(file), other.data.get(file)))
     # A new file can be an old one with another name.
-    gone = "\n".join(texts[f] for f in held if f in base.files and f not in state.files)
+    gone = (texts[f] for f in base.files if f not in state.files)
+    gone = "\n".join(text for text in gone if needed(text))
     # A new file can also be the copy of a file with changes, so the new files come last.
     for file in sorted(state.files, key=lambda f: (f not in texts, f)):
         blob = state.files[file]

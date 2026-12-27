@@ -11,7 +11,6 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
-from difflib import get_close_matches
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -72,7 +71,17 @@ from .policy import (
 from .private import write_private
 from .remote import Remote
 from .repository import BehindError, Repository, Tree
-from .secrets import SHORTEST_ANYWHERE, Other, Scanner, needed, plain_now, replaced_names
+from .secrets import (
+    SHORTEST_ANYWHERE,
+    Other,
+    Scanner,
+    Secret,
+    earlier_texts,
+    needed,
+    plain_now,
+    replaced_names,
+    texts_of,
+)
 from .secretstore import SecretStore
 from .sides import FULL, IN_PRIVATE, Side, units
 from .snapshots import Snapshot, list_snapshots, top_values
@@ -80,6 +89,7 @@ from .state import MISSING, SHARED_FILES, Address, Blob, State, covers, equal, i
 from .store import SYNCED, WAITS, Decision, Profile, Store, rules_kind
 from .variables import VariableError, map_strings
 
+MOST_LINES = 2000  # that left one repository, for a push of the other one
 MOST_DELETIONS = 5
 # Programs that configurations often call. A profile names those that the machine does not have.
 COMMON = (
@@ -576,6 +586,7 @@ class Engine:
             result, base = self._apply(view, yes, dry_run, only)
             if dry_run:
                 return result
+            self._keep_written(view, result.written)
             write_private(self.synced_file, base.dump())
             # The vault goes first. After a stop here, an old vault must not look like a change.
             if vault:
@@ -1515,10 +1526,10 @@ class Engine:
         gone = [text for text in gone if needed(text)]
         for address in view.merged.outgoing:
             old, new = (s.get(address) for s in (view.remote.state, view.merged.state))
+            olds = [old]
             if old is MISSING and isinstance(new, Blob):  # perhaps a file with a new name
-                near = _nearest_text(new.text or "", gone)
-                old = Blob(near.encode()) if near else old
-            if names := _plain_now(old, new, address[1]):
+                olds = [Blob(text.encode()) for text in earlier_texts(new.text or "", gone)]
+            if names := {name for old in olds for name in _plain_now(old, new, address[1])}:
                 text = f"held the secret {', '.join(sorted(names))}, and gets plain text now"
                 warned[address] = text
         if not self.interactive:
@@ -1591,10 +1602,15 @@ class Engine:
         # A deleted binding can change a key map, so the rules come after the update.
         tree |= extras | {RULES: self._rules_text()}
         self._last_check(old_tree, tree, view)
-        self._keep_values(view, tree)
+        stored = self._keep_values(view, tree)
         self.store.save()
         try:
             self.repository.publish(tree, f"Update {counted(len(changed), 'item')}")
+        except Exception:
+            # Another machine can take these names now. The values are still in the live files.
+            for name in stored:
+                self.secrets.delete(name)
+            raise
         finally:
             # The clone can go back to the last fetch, but the rules of the user stay.
             write_private(self.folder / RULES, tree[RULES])
@@ -1614,26 +1630,49 @@ class Engine:
         for unit in changed:
             self._mark_current(view.local.state, unit, view.values)
 
-    def _keep_values(self, view: View, tree: Tree) -> None:
+    def _keep_values(self, view: View, tree: Tree) -> list[str]:
         """Store the values that the repositories need. Another machine can take the name of a
         secret that did not leave this one. An earlier value stays, because it has no other
-        place."""
+        place. Returns the other names that are new in the store."""
         other = replace(self, private=not self.private).newest()
-        names = _names_in(tree, other) | set(view.report.earlier.values())
+        names, earlier = _names_in(tree, other), set(view.report.earlier.values())
+        new = []
         for secret in view.report.secrets:
             stored = self.secrets.get(secret.name)
-            if stored == secret.value or (stored is None and secret.name not in names):
+            if stored is None and secret.name not in names | earlier:
                 continue
-            if not self.secrets.put(secret.name, secret.value, secret.purpose):
-                self.say(f"No keychain is available. {secret.name} is in a private file here.")
+            if stored != secret.value:
+                self._store(secret)
+                new += [secret.name] if stored is None and secret.name not in earlier else []
+        return new
+
+    def _keep_written(self, view: View, written: Iterable[Address]) -> None:
+        """An item that arrived can hold a value that only another item here had. A later push
+        must know this value, also if the user changes the other item first."""
+        texts = (text for unit in written for text in texts_of(view.merged.state, unit))
+        names = {name for text in texts for name in needed(text)}
+        for secret in view.report.secrets:
+            if secret.name in names and self.secrets.get(secret.name) is None:
+                self._store(secret)
+
+    def _store(self, secret: Secret) -> None:
+        if not self.secrets.put(secret.name, secret.value, secret.purpose):
+            self.say(f"No keychain is available. {secret.name} is in a private file here.")
 
     def _note_moved(self, view: View, base: State, gone: Iterable[Address]) -> None:
-        """Keep the text of the items that leave this repository, until the other one has it."""
-        moved, there = self._moved(), replace(self, private=not self.private).last_synced()
+        """Keep the text of the items that leave this repository, until the other one has it.
+        The user can also move a part of a text, so each line with a secret counts."""
+        theirs = replace(self, private=not self.private)
+        moved, there = self._moved(), theirs.last_synced()
         for area in gone:
             moved.take(view.base, area)
         for unit in units([*base.leaves(), *there.leaves()]):
             moved.take(State(), unit)
+        if not view.local.stopped:  # this repository has all lines of the other one now
+            moved.take(State(), (f"lines/{theirs.kind}", ()))
+            moved.take(State(), (f"lines/{theirs.kind}.json", ()))
+        if theirs.repository.connected:
+            _note_lines(moved, f"lines/{self.kind}", view.base, (base, there))
         if any(True for _ in moved.leaves()):
             write_private(self.moved_file, moved.dump())
         else:
@@ -1871,23 +1910,27 @@ def _names_in(*trees: Tree) -> set[str]:
     return {n for t in trees for c in t.values() for n in needed(c.decode("utf-8", "ignore"))}
 
 
-def _nearest_text(text: str, others: list[str]) -> str:
-    """The text that shares half of its lines with this one. A text with one or two lines must
-    look like it."""
+def _note_lines(moved: State, name: str, old: State, new: Iterable[State]) -> None:
+    """Add the lines with a secret that no repository of this machine has now."""
 
-    def lines(text: str) -> set[str]:
-        """The lines that say something. Many files have a line such as `---`."""
-        return {line for line in text.splitlines() if len(line.strip()) > 3 and " " in line}
+    def lines(state: State) -> Iterator[str]:
+        texts = (blob.text or "" for blob in state.files.values())
+        return (line for text in texts for line in text.split("\n") if needed(line))
 
-    mine, best = lines(text), (0.0, "")
-    for other in others:
-        theirs = {line for line in lines(other) if not needed(line)}
-        if mine and theirs:
-            best = max(best, (len(mine & theirs) / min(len(mine), len(theirs)), other))
-    if best[0] >= 0.5:
-        return best[1]
-    short = [other for other in others if len(lines(other)) < 3 and len(other) < 1000]
-    return next(iter(get_close_matches(text[:1000], short, 1)), "") if len(mine) < 3 else ""
+    def settings(state: State) -> Iterator[str]:
+        texts = (text for data in state.data.values() for _, text in strings(data))
+        return (text for text in texts if needed(text))
+
+    here = moved.files.get(name, Blob()).text or ""
+    kept = {line for state in new for line in lines(state)}
+    if lost := [line for line in lines(old) if line not in kept]:
+        text = "\n".join(list(dict.fromkeys([*here.split("\n"), *lost]))[-MOST_LINES:])
+        moved.files[name] = Blob(text.strip("\n").encode())
+    here = [text for _, text in strings(moved.data.get(f"{name}.json", {}))]
+    kept = {text for state in new for text in settings(state)}
+    if lost := [text for text in settings(old) if text not in kept]:
+        texts = list(dict.fromkeys([*here, *lost]))[-MOST_LINES:]
+        moved.data[f"{name}.json"] = {str(n): text for n, text in enumerate(texts)}
 
 
 def _plain_now(old: Any, new: Any, key: tuple[str, ...]) -> set[str]:

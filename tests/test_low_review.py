@@ -430,3 +430,167 @@ def test_the_checks_of_many_lines_are_fast():
     changed = {name: value | {"args": ["b", "c"]} for name, value in table.items()}
     assert same_names(changed, table, known) == changed
     assert time.monotonic() - start < 8
+
+
+# Findings of the third review.
+
+AGENT = "---\nname: {0}\ndescription: {1}\n---\n{2}\n"
+VALUES = "".join(f"KEY_{n}=value{n}\n" for n in range(200))
+RULES = "".join(f"\u7b2c{n}\u6761\u89c4\u5219\u5f88\u91cd\u8981\n" for n in range(200))  # Chinese
+RENAMED = {
+    "agent": (
+        AGENT.format("deploy", "Sends logs", "Use {} here."),
+        AGENT.format("ship", "x", "Use {} here."),
+    ),
+    "values": (VALUES + "LOGIN={}\n",) * 2,
+    "chinese": (RULES + "\u5bc6\u7801{}\n",) * 2,
+    "each": ("db: {0}\nlogin {0}\n- web {0}\n",) * 2,
+    "list": (
+        "".join(f"Rule {n} is about tests.\n" for n in range(10)) + "Log in as {} first.\n",
+        "".join(f"- Rule {n} is about tests.\n" for n in range(10)) + "- Log in as {} first.\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("texts", RENAMED.values(), ids=RENAMED)
+def test_a_renamed_file_with_a_new_password(pair, origin, texts):  # noqa: F811
+    one, _ = pair
+    with_token(one)
+    one.write(".claude/agents/old.md", texts[0].format(TOKEN))
+    one.push()
+    (one.home / ".claude/agents/old.md").unlink()
+    one.write(".claude/agents/new.md", texts[1].format("hunter-two-x"))
+    silent(one)
+    assert "gets plain text now" in str(one.push(yes=True).left)
+    assert b"hunter-two-x" not in history(origin)
+
+
+def test_an_unrelated_agent_with_two_equal_lines(pair, origin):  # noqa: F811
+    one, _ = pair
+    with_token(one)
+    head = "---\nname: {}\ndescription: {}\ntools: Read\nmodel: opus\n---\n"
+    one.write(".claude/agents/old.md", head.format("deploy", "Sends logs") + f"Use {TOKEN} here.\n")
+    one.push()
+    (one.home / ".claude/agents/old.md").unlink()
+    one.write(".claude/agents/poet.md", head.format("poet", "Finds a rhyme") + "Write a poem.\n")
+    silent(one)
+    one.push(yes=True)
+    assert "base/claude/agents/poet.md" in tree(origin)
+
+
+def test_a_password_in_a_large_text():
+    lines = [f"step {n}" for n in range(120)] + ['cd "$HOME/work"', f"login {token('A')}"]
+    old = "\n".join(lines)
+    for value in ("hunter-two-x", "hunter two x"):
+        new = "\n".join(f"  {line}" for line in lines).replace(token("A"), value)
+        assert plain_now(old, new) == {"A"}, value
+    new = "\n".join(f"  {line}" for line in lines)
+    for same in (new, new.replace(token("A"), "$TOKEN"), new.replace(token("A"), "")):
+        assert plain_now(old, same) == set()
+    # A new variable in another line explains nothing.
+    old = f"login {token('A')}"
+    assert plain_now(old, "login hunter-two-x\nexport PATH=$PATH:/x") == {"A"}
+
+
+def test_what_is_only_a_deleted_secret():
+    old = f"Use {token('A')} here.\nMore."
+    assert plain_now(old, "Use here.\nThis line is about tests.\nMore.") == set()
+    assert plain_now(old, "Use here:\nhunter-two-x\nMore.") == {"A"}
+    assert plain_now(f"Password: {token('A')}", "Password:\n  correct horse battery") == {"A"}
+    assert plain_now(f"login {token('A')}{token('B')}", "login $USER$PASSW") == set()
+
+
+@pytest.mark.parametrize("place", ["server", "settings", "file"])
+def test_an_old_value_that_moves_with_the_change(short, origin, place):  # noqa: F811
+    _, two = short
+    text = f"login {SHORT} now"
+    two.write(".claude.json", {"mcpServers": {"db": {"command": "x", "env": {"TOKEN": SHORT}}}})
+    servers(two, db={"env": {"TOKEN": SHORT}}, ws={"args": [f"Use {SHORT} here."]})
+    two.push()
+    assert SHORT.encode() not in history(origin)
+    two.write(NOTE, f"More text.\n{text}\n")
+    two.push()
+    changed = {"db": {"env": {"TOKEN": "long-tok-9"}}}
+    if place == "server":
+        servers(two, **changed, web={"args": [text]})
+        two.write(NOTE, "More text.\n")
+    elif place == "settings":
+        servers(two, **changed)
+        two.settings(statusLine={"type": "command", "command": text})
+        choose(two, "claude/settings.json > statusLine", SyncClass.SYNC)
+        two.write(NOTE, "More text.\n")
+    else:
+        servers(two, **changed)
+        two.write(NOTE, f"More text.\nUse {SHORT} here.\n")
+    two.push()
+    assert SHORT.encode() not in history(origin)
+    assert "${aisync:secret:DB_TOKEN_2}" in str(tree(origin))
+    assert two.engine().secrets.get("DB_TOKEN_2") == SHORT
+
+
+def test_numbers_that_are_passwords(pair):  # noqa: F811
+    one, _ = pair
+    number = 8362519012
+    names = ("oneTimePassword", "lastPassPassword", "age_passphrase")
+    for n, name in enumerate(names):
+        one.write(f".claude/skills/s{n}/x.json", {name: number})
+    servers(one, **{f"m{n}": {"env": {name: number}} for n, name in enumerate(names)})
+    more = ("BOT_TOKEN", "DB_LOGIN", "SIGNING_KEY")
+    servers(one, **{f"m{n}": {"env": {name: number}} for n, name in enumerate(names + more)})
+    left = {address[1][-1] if address[1] else address[0] for address in one.push().left}
+    assert left == {f"claude/skills/s{n}" for n in range(3)} | {f"m{n}" for n in range(6)}
+
+
+def test_numbers_that_are_no_passwords(pair):  # noqa: F811
+    one, _ = pair
+    names = {"bypass": 83625190, "compass": 83625190, "spin": 83625190, "minPassword": 83625190}
+    one.write(".claude/skills/a/x.json", names)
+    servers(one, db={"env": {"MAX_THINKING_TOKENS": 83625190, "bypass": 83625190}})
+    assert one.push().left == {}
+
+
+def test_two_equal_values_below_a_new_heading(pair, origin):  # noqa: F811
+    one, two = pair
+    servers(one, db={"env": {"TOKEN": TOKEN}}, web={"env": {"TOKEN": "long-tok-2"}})
+    one.write(NOTE, f"Top\ndb {TOKEN}\nweb long-tok-2\n")
+    one.push()
+    two.answers = {"hidden": "same-for-all"}
+    two.pull()
+    two.write(NOTE, "Top\n# Logins\nweb same-for-all now\ndb same-for-all now\n")
+    two.push()
+    text = tree(origin)[STORED].decode()
+    assert f"web {token('WEB_TOKEN')} now\ndb {token('DB_TOKEN')} now\n" in text
+
+
+def test_a_pull_keeps_a_value_that_it_writes(pair, origin):  # noqa: F811
+    one, two = pair
+    with_token(two, SHORT)
+    silent(two)
+    assert two.push(yes=True).left and two.engine().secrets.all() == {}
+    one.pull()
+    with_token(one)
+    one.write(NOTE, f"Use {TOKEN} here.\n")
+    one.push()
+    two.interactive, two.answers = True, {"hidden": SHORT, "  > ": "l"}
+    two.pull()
+    assert two.engine().secrets.get("DB_TOKEN") == SHORT
+    with_token(two, "long-tok-9")
+    two.push()
+    assert SHORT.encode() not in history(origin)
+    assert tree(origin)[STORED].decode() == f"Use {token('DB_TOKEN_2')} here.\n"
+
+
+def test_a_push_that_comes_too_late_stores_no_new_name(pair, origin, monkeypatch):  # noqa: F811
+    one, _ = pair
+    with_token(one)
+
+    def late(self, *_):
+        raise BehindError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Repository, "publish", late)
+        with pytest.raises(BehindError):
+            one.push()
+    assert one.engine().secrets.all() == {}
+    one.push()
+    assert one.engine().secrets.get("DB_TOKEN") == TOKEN
