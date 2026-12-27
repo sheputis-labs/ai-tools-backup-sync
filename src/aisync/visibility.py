@@ -1,0 +1,100 @@
+"""Find out if a plugin marketplace is public. An unknown answer counts as private.
+
+The check asks the host of the marketplace without any sign-in. The answers stay in the state
+folder, so all other commands work without a network.
+"""
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from .private import write_private
+
+# A server in a company network can answer without a sign-in too, so only these hosts count.
+HOSTS = {"github.com", "gitlab.com", "bitbucket.org", "codeberg.org"}
+_REPO = re.compile(r"[\w.-]+/[\w.-]+")
+_URL = re.compile(
+    r"(?:https://|ssh://git@|git@)(?P<host>[\w.-]+)[:/](?P<path>[\w./~-]+?)(?:\.git)?/?"
+)
+_NO_ACCESS = re.compile(
+    rb"could not read Username|Authentication failed|not found|terminal prompts disabled"
+    rb"|error: 40[134]",
+    re.I,
+)
+Ask = Callable[[str], bool | None]
+
+
+def address(source: object) -> str:
+    """The web address of a marketplace on a public host. Empty for all others."""
+    if not isinstance(source, Mapping) or source.get("headers") or source.get("headersHelper"):
+        return ""
+    if source.get("source") == "github":
+        repo = str(source.get("repo", ""))
+        valid = _REPO.fullmatch(repo) and ".." not in repo
+        return f"https://github.com/{repo.removesuffix('.git')}" if valid else ""
+    if source.get("source") != "git":
+        return ""
+    match = _URL.fullmatch(str(source.get("url", "")))
+    if not match or match["host"].lower() not in HOSTS or ".." in match["path"]:
+        return ""
+    return f"https://{match['host'].lower()}/{match['path']}"
+
+
+def ask_host(url: str) -> bool | None:
+    """True if anybody can read the repository. None if the host gives no answer."""
+    with tempfile.TemporaryDirectory() as empty:
+        # An empty home folder holds no credential helper and no .netrc file.
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GCM_"))}
+        env |= {"HOME": empty, "USERPROFILE": empty, "XDG_CONFIG_HOME": empty, "LC_ALL": "C"}
+        env |= {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GCM_INTERACTIVE": "never"}
+        options = ["-c", "credential.helper=", "-c", "core.askPass=", "-c", "protocol.allow=never"]
+        command = ["git", *options, "-c", "protocol.https.allow=always", "ls-remote", url, "HEAD"]
+        try:
+            done = subprocess.run(
+                command, env=env, cwd=empty, capture_output=True, timeout=15, check=False,
+                stdin=subprocess.DEVNULL,
+            )  # fmt: skip
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    if done.returncode == 0:
+        return True
+    return False if _NO_ACCESS.search(done.stderr) else None
+
+
+class PublicList:
+    """Addresses that were public at the last check. A call tells if an address is one."""
+
+    def __init__(self, file: Path):
+        self.file = file
+        try:
+            data = json.loads(file.read_text("utf-8"))
+            self.checked: dict[str, str] = {str(k): str(v) for k, v in data.items()}
+        except (OSError, ValueError, AttributeError):
+            self.checked = {}
+
+    def __call__(self, url: str) -> bool:
+        return url in self.checked
+
+    def refresh(self, urls: Iterable[str], ask: Ask | None = None) -> None:
+        """Ask again one time each day. Without an answer, the last answer stays."""
+        today = date.today().isoformat()
+        open_urls = sorted({u for u in urls if u and self.checked.get(u) != today})
+        if not open_urls:
+            return
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            answers: list[Any] = list(pool.map(ask or ask_host, open_urls))
+        before = dict(self.checked)
+        for url, public in zip(open_urls, answers, strict=True):
+            if public:
+                self.checked[url] = today
+            elif public is False:
+                self.checked.pop(url, None)
+        if self.checked != before:
+            write_private(self.file, json.dumps(self.checked, indent=1).encode())

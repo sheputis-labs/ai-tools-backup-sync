@@ -1,11 +1,13 @@
 """Herdr (terminal) and the Herdr app. They keep separate folders."""
 
+import os
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .adapter import find, load_adapter, walk_file, walk_folder
 from .documents import DocumentError, load
+from .fonts import names_in
 from .machine import Machine
 from .model import Item, SyncClass
 from .shipped import Shipped, key_difference
@@ -14,6 +16,12 @@ TERMINAL = load_adapter("herdr")
 APP = load_adapter("herdr-app")
 # Herdr writes these editor support files into mod folders and does not record them.
 UNCHANGED = "shipped by Herdr, unchanged"
+MEDIA = {
+    *(".aac", ".aif", ".aiff", ".flac", ".m4a", ".mp3", ".ogg", ".wav"),
+    *(".bmp", ".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"),
+}
+LARGEST_MEDIA = 10 * 1024 * 1024
+_FILE_KEYS = {"image", "preview", "icon", "done", "blocked"}
 GENERATED = {".DS_Store", "jsconfig.json", "gpui-kit.d.ts", "herdr.d.ts"}
 
 
@@ -51,7 +59,78 @@ def app_inventory(machine: Machine) -> list[Item] | None:
                 items.append(replace(item, cls=SyncClass.SYNC, note="not shipped by Herdr"))
             else:
                 items.append(_shipped_file(item, file, shipped))
+    items = _with_linked_files(items, root, machine, shipped)
     return sorted(items, key=lambda i: (i.path, i.key))
+
+
+def app_fonts(machine: Machine) -> set[str] | None:
+    """Fonts that the Herdr app can use: those of the system, of its folder, and of its mods."""
+    system, root = machine.fonts(), APP.folder(machine)
+    if system is None:
+        return None
+    return system | names_in([root / "fonts", *sorted(root.glob("mods/*/fonts"))])
+
+
+def is_media(path: str) -> bool:
+    """Sounds and images. These files cannot run."""
+    return PurePosixPath(path).suffix.lower() in MEDIA
+
+
+def _with_linked_files(
+    items: list[Item], root: Path, machine: Machine, shipped: Shipped
+) -> list[Item]:
+    """Add the sounds, icons, and images that a styling item names."""
+    result = {i.path: i for i in items}
+    for owner in items:
+        if owner.cls is not SyncClass.SYNC or owner.group != "styling" or owner.key:
+            continue
+        for text in _file_names(_json(root / owner.path)):
+            file = Path(os.path.normpath(root / machine.expand(text)))
+            if file.is_file():
+                _add_linked(result, root, machine, shipped, file, f"named by {owner.path}")
+    return list(result.values())
+
+
+def _json(file: Path) -> object:
+    try:
+        return load(file, "json").data
+    except (DocumentError, OSError):
+        return {}
+
+
+def _file_names(data: object) -> Iterator[str]:
+    if isinstance(data, Mapping):
+        for key, value in data.items():
+            if key in _FILE_KEYS and isinstance(value, str) and is_media(value):
+                yield value
+            else:
+                yield from _file_names(value)
+    elif isinstance(data, list):
+        for value in data:
+            yield from _file_names(value)
+
+
+def _add_linked(result, root: Path, machine: Machine, shipped: Shipped, file: Path, note) -> None:
+    if not file.is_relative_to(root):
+        home = file.is_relative_to(machine.home)
+        path = f"~/{file.relative_to(machine.home).as_posix()}" if home else file.as_posix()
+        small = file.stat().st_size <= LARGEST_MEDIA
+        cls = SyncClass.SYNC if home and small else SyncClass.ASK
+        note = note if small else f"{note}, larger than 10 MB"
+        result[path] = Item("herdr-app", path, cls, "styling", (), note)
+        return
+    path = file.relative_to(root).as_posix()
+    parents = [p for p in result if path.startswith(p + "/")]
+    for parent in parents:
+        if result[parent].cls is not SyncClass.ASK or result[parent].group == "plugins":
+            return  # its own rule covers the file
+        unknown = result.pop(parent)
+        for other in sorted(f for f in (root / parent).rglob("*") if f.is_file()):
+            name = other.relative_to(root).as_posix()
+            result.setdefault(name, replace(unknown, path=name))
+    known = result.get(path)
+    if (known is None or known.cls is SyncClass.ASK) and shipped.contains(file) is not True:
+        result[path] = Item("herdr-app", path, SyncClass.SYNC, "styling", (), note)
 
 
 def _shipped_file(item: Item, file: Path, shipped: Shipped) -> Item:

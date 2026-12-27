@@ -6,7 +6,10 @@ import shutil
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
+
+from .fonts import installed
 
 
 def current_os() -> str:
@@ -24,10 +27,14 @@ class Machine:
     env: Mapping[str, str] = field(default_factory=dict)
     hostname: str = ""
     which: Callable[[str], str | None] = lambda name: None
+    public: Callable[[str], bool] = lambda url: False  # the address is known as public
+    fonts: Callable[[], set[str] | None] = lambda: None  # None means that it cannot tell
 
     @classmethod
     def current(cls) -> "Machine":
-        return cls(current_os(), Path.home(), dict(os.environ), platform.node(), shutil.which)
+        system, home, env = current_os(), Path.home(), dict(os.environ)
+        found = cache(lambda: installed(system, home, env))
+        return cls(system, home, env, platform.node(), shutil.which, fonts=found)
 
     def expand(self, text: str) -> Path:
         """Expand `~`, the home variables, and %APPDATA% without a shell."""

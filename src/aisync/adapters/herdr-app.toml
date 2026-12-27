@@ -52,6 +52,11 @@ match = "*.d.ts"
 class = "never"
 
 [[path]]
+match = "fonts"
+class = "never"
+note = "font files do not sync"
+
+[[path]]
 match = "frame"
 class = "never"
 

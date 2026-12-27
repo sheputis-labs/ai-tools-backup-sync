@@ -5,10 +5,12 @@ import subprocess
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 
-from . import checks
-from .content import Piece, files_of, pieces, value_of
+from . import checks, extensions
+from .content import Piece, files_of, left_out, pieces, value_of
+from .extensions import read_json
 from .findings import SYSTEMS, Finding, Severity
-from .inventory import collect
+from .herdr import app_fonts
+from .inventory import collect, locate
 from .keycheck import key_findings
 from .machine import Machine
 from .markers import collect_markers, marker_pattern
@@ -61,6 +63,7 @@ def analyze(
     needs: dict[str, list[Item]] = {}
     groups: list[tuple[Item, list[Piece]]] = []
     items = [i for group in collect(machine).values() for i in store.apply(group or [])]
+    servers = {checks.server_id(i.key[1]): i for i in items if i.key[:1] == ("mcpServers",)}
     for item in items:
         if item.error:
             found.append(
@@ -75,13 +78,26 @@ def analyze(
         report.checked += 1
         parts = list(pieces(machine, item))
         groups.append((item, parts))
-        lines = commands_of(item, value_of(machine, item) if item.key else None)
+        value = value_of(machine, item) if item.key else None
+        lines = commands_of(item, value)
         if not item.key:
             names += [(item, name) for name, _ in files_of(machine, item)]
         if not portable:
             continue
         found += _link(item, variables)
         found += checks.commands(item, lines)
+        found += checks.servers(item, parts, servers)
+        found += checks.left_out(item, *left_out(machine, item))
+        if item.tool == "herdr-app" and item.group == "styling" and item.path.endswith(".json"):
+            data = value if item.key else read_json(locate(machine, item))
+            if checks.named_fonts(data):
+                found += checks.fonts(item, data, app_fonts(machine), machine.os)
+        folder = None
+        if item.key[:1] == ("enabledPlugins",) and value is True:
+            folder = extensions.installed_folder(machine, item.key[1])
+        if folder:
+            lines = extensions.plugin_commands(folder)
+            found += checks.plugin(item, lines, extensions.sensitive_options(folder))
         for program in checks.programs_of(item, parts, lines):
             needs.setdefault(program, []).append(item)
     if scan is None and (program := machine.which("gitleaks")):

@@ -4,11 +4,13 @@ import argparse
 import json
 import sys
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__, secretcli
 from .analysis import Report, analyze
 from .archive import ArchiveError
+from .claude import marketplaces
 from .connect import Connector, InitStopped
 from .doctor import run_checks
 from .findings import SYSTEMS, Severity
@@ -25,10 +27,11 @@ from .secretcli import NoTerminal
 from .secretstore import SecretStore, SecretStoreError, system_keychain
 from .snapshots import SnapshotError
 from .state import StateError
-from .store import Profile, Store, StoreError
+from .store import Profile, Store, StoreError, state_folder
 from .sync import Engine, SyncError
 from .variables import VariableError
 from .vault import VaultError
+from .visibility import PublicList, address
 
 ERRORS = (
     StoreError,
@@ -121,8 +124,19 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _engine(private: bool = False, run: str = "") -> Engine:
+def _machine() -> Machine:
+    """This machine, with the marketplaces that were public at the last check."""
     machine = Machine.current()
+    return replace(machine, public=PublicList(state_folder(machine) / "marketplaces.json"))
+
+
+def _ask_hosts(machine: Machine) -> None:
+    """Ask the public hosts if the marketplaces are public. A failure changes nothing."""
+    machine.public.refresh(address(source) for source in marketplaces(machine).values())
+
+
+def _engine(private: bool = False, run: str = "") -> Engine:
+    machine = _machine()
     store = Store.open(machine)
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     options = {"run": run} if run else {}
@@ -157,6 +171,7 @@ def show_diff(args: argparse.Namespace) -> int:
 
 def run_sync(args: argparse.Namespace) -> int:
     left = 0
+    _ask_hosts(_machine())
     for engine in _engines():
         _title(engine)
         if args.action == "pull":
@@ -164,12 +179,14 @@ def run_sync(args: argparse.Namespace) -> int:
         else:
             result = engine.push(yes=args.yes, dry_run=args.dry_run)
         left += len(result.left)
+    if args.action == "pull" and not args.dry_run:
+        _ask_hosts(_machine())  # the pull can bring new marketplaces
     return 1 if left else 0
 
 
 def run_init(args: argparse.Namespace) -> int:
     _terminal("init")
-    machine = Machine.current()
+    machine = _machine()
     store = Store.open(machine)
     connector = Connector(machine, store)
     if args.read_only:
@@ -201,7 +218,7 @@ def _ask_roles(store: Store) -> None:
 
 def run_opt_in(args: argparse.Namespace) -> int:
     _terminal("opt-in")
-    machine = Machine.current()
+    machine = _machine()
     store = Store.open(machine)
     item = _find(machine, store, args.item)
     role = args.role or input("Only machines with this role get the item. Role: ").strip()
@@ -218,7 +235,7 @@ def run_opt_in(args: argparse.Namespace) -> int:
 
 
 def run_role(args: argparse.Namespace) -> int:
-    store = Store.open(Machine.current())
+    store = Store.open(_machine())
     if args.name:
         store.add_role(args.name)
         store.save()
@@ -230,6 +247,7 @@ def run_export(args: argparse.Namespace) -> int:
     file = Path(args.file)
     if file.exists():
         raise StoreError(f"{file} exists already")
+    _ask_hosts(_machine())
     content = _engine().export(full=args.full, with_secrets=args.with_secrets)
     write_private(file, content)
     print(f"{file}: {len(content)} bytes")
@@ -267,7 +285,7 @@ def doctor(_: argparse.Namespace) -> int:
 
 
 def show_inventory(args: argparse.Namespace) -> int:
-    machine = Machine.current()
+    machine = _machine()
     store = Store.open(machine)
     shown = {
         name: None if items is None else [i for i in store.apply(items) if args.all or _visible(i)]
@@ -294,7 +312,8 @@ def show_inventory(args: argparse.Namespace) -> int:
 
 
 def show_check(args: argparse.Namespace) -> int:
-    machine = Machine.current()
+    machine = _machine()
+    _ask_hosts(machine)
     store = Store.open(machine)
     known = _secret_store(store).all()
     if args.target:
@@ -345,7 +364,8 @@ def run_resolve(_: argparse.Namespace) -> int:
     if not sys.stdin.isatty():
         print("aisync: resolve needs a terminal", file=sys.stderr)
         return 2
-    machine = Machine.current()
+    machine = _machine()
+    _ask_hosts(machine)
     print()
     store = Store.open(machine)
     _print_report(resolve(machine, store, secrets=_secret_store(store)))
@@ -357,7 +377,7 @@ def _secret_store(store: Store) -> SecretStore:
 
 
 def run_secrets(args: argparse.Namespace) -> int:
-    machine = Machine.current()
+    machine = _machine()
     store = Store.open(machine)
     secrets = _secret_store(store)
     if args.action == "list":
@@ -376,7 +396,7 @@ def run_secrets(args: argparse.Namespace) -> int:
 
 
 def run_classify(args: argparse.Namespace) -> int:
-    machine = Machine.current()
+    machine = _machine()
     store = Store.open(machine)
     item = _find(machine, store, args.item)
     store.choose(item, SyncClass(args.cls))
@@ -387,7 +407,7 @@ def run_classify(args: argparse.Namespace) -> int:
 
 def run_marker(_: argparse.Namespace) -> int:
     """The term comes from a prompt, so that it does not stay in the shell history."""
-    store = Store.open(Machine.current())
+    store = Store.open(_machine())
     term = input("Term, for example a client name: ").strip()
     if len(term) < SHORTEST:
         raise StoreError(f"a term needs at least {SHORTEST} characters")

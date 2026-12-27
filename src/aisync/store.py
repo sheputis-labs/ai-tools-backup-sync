@@ -295,6 +295,10 @@ class Store:
         result = []
         for item in items:
             choice = choices.get((item.file, item.key))
+            if choice is None and item.key[:1] in (("enabledPlugins",), ("pluginConfigs",)):
+                # A plugin follows the decision about its marketplace.
+                market = item.key[1].rpartition("@")[2]
+                choice = choices.get((item.file, ("extraKnownMarketplaces", market)))
             if choice and not item.locked:
                 item = replace(
                     item,
@@ -302,7 +306,7 @@ class Store:
                     role=choice.role,
                     systems=choice.systems,
                     note="your choice",
-                    private=(item.file, item.key) in opted and choice.cls is SyncClass.SYNC,
+                    private=(choice.item, choice.key) in opted and choice.cls is SyncClass.SYNC,
                 )
             result.append(item)
         return result

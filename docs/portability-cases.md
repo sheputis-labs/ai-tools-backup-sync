@@ -18,4 +18,4 @@ These cases come from a real macOS machine. The tests in `tests/` use them with 
 | More than one GitHub account can be signed in | Pin the account at setup |
 | `~/.claude` holds two dated backup copies of `settings.json` | `never`. An old copy can hold old secrets |
 
-Two cases are not complete yet. The check for programs that a plugin needs comes with task group 9. The account pin comes with task group 8.
+All cases have a check now.

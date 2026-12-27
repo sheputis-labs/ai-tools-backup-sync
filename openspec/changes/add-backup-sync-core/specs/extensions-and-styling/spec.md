@@ -9,7 +9,7 @@ The system SHALL sync each user-made skill as a complete folder, with scripts, r
 
 #### Scenario: Name clash
 - **WHEN** the target has a different skill with the same name
-- **THEN** the system reports a conflict and keeps the local skill
+- **THEN** the system reports a conflict for the complete folder, keeps the local skill, and does not mix the files
 
 ### Requirement: Skill requirements
 The system SHALL report the programs and MCP servers that a skill needs and the target does not have, as far as its scripts and front matter name them.
@@ -32,16 +32,24 @@ The system SHALL sync the marketplace source, the plugin name, and the enabled o
 ### Requirement: Plugin configuration
 The system SHALL sync plugin options that are not secret. It SHALL use the secret rules for sensitive options.
 
-#### Scenario: Sensitive option
-- **WHEN** a plugin has an API key as an option
-- **THEN** the target asks for the value
+#### Scenario: Secret in the settings
+- **WHEN** `pluginConfigs` in `settings.json` holds an API key
+- **THEN** the repository gets a placeholder, and the target asks for the value
+
+#### Scenario: Option in the credential store
+- **WHEN** a plugin marks an option as sensitive, so Claude Code keeps the value in its credential store
+- **THEN** the system does not read the value, and the analysis names the option and the command that sets it
 
 ### Requirement: Self-made plugins and mods
 The system SHALL find plugins and mods that exist only on this machine and SHALL offer to sync their source files. It MUST NOT include build output, dependencies, or test caches.
 
 #### Scenario: Local Claude Code mod
 - **WHEN** a mod exists in `~/.claude/dev-mods` and in no marketplace
-- **THEN** the inventory lists it as self-made, and a sync makes it installable on the target
+- **THEN** the inventory lists it as self-made, and after a sync Claude Code loads it on the target
+
+#### Scenario: Claude Code deletes an old mod
+- **WHEN** a mod is no longer in `~/.claude/dev-mods` and the user runs a push
+- **THEN** the copy in the repository stays, and a pull brings the mod back
 
 #### Scenario: Local marketplace path
 - **WHEN** a marketplace source is a folder on the source machine
@@ -57,6 +65,10 @@ The system SHALL sync Claude Code themes, output styles, and the status line. It
 #### Scenario: Custom sound
 - **WHEN** a Herdr setting names a sound file outside the Herdr folder
 - **THEN** the system includes the file and changes the path for the target
+
+#### Scenario: Another file at the same place
+- **WHEN** the target has a different file at the place of a file outside the tool folder
+- **THEN** the system does not replace it, and the report names it
 
 ### Requirement: Missing fonts
 The system SHALL report a font that a styling item names and the target does not have. It MUST NOT copy font files.

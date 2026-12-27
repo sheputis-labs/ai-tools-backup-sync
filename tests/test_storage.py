@@ -400,7 +400,8 @@ def test_vault_travels_and_merges(one, two, hub):
     one.init("private")
     store = Store.open(one.machine)
     file = secretcli.vault_file(store)
-    vault.save(file, {"A": vault.Entry("VALUE-A")}, PASSWORD)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"the first vault")
     one.side(True).push(yes=True)
     two.init("private")
     two.side(True).pull()
@@ -418,6 +419,33 @@ def test_vault_travels_and_merges(one, two, hub):
     assert set(vault.unseal(other.read_bytes(), PASSWORD)) == {"A", "B", "C"}
     assert b"VALUE" not in history(hub.path("me/ai-tools-config-private"))
     assert b"age-encryption" not in history(hub.path("me/ai-tools-config"))
+
+
+def test_private_mod(one, two, hub):
+    folder = ".claude/dev-mods/s/secret-mod"
+    one.write(f"{folder}/.claude-plugin/plugin.json", {"name": "secret-mod"})
+    one.init("private")
+    store = Store.open(one.machine)
+    store.choose(cli._find(one.machine, store, "claude/@plugins/secret-mod"), SyncClass.ACCOUNT)
+    store.save()
+    one.opt_in("claude/@plugins/secret-mod", "personal")
+    one.side().push(yes=True)
+    one.side(True).push(yes=True)
+    assert b"secret-mod" not in history(hub.path("me/ai-tools-config"))
+    two.init("private")
+    two.role("personal")
+    two.side(True).pull()
+    managed = two.home / ".claude/aisync-plugins"
+    assert (managed / "secret-mod/.claude-plugin/plugin.json").is_file()
+    assert "claude plugin install secret-mod@aisync" in two.text
+    # The user ran the two commands. The name still does not reach the first repository.
+    two.side().pull()
+    source = {"source": {"source": "directory", "path": str(managed)}}
+    two.settings(
+        extraKnownMarketplaces={"aisync": source}, enabledPlugins={"secret-mod@aisync": True}
+    )
+    two.side().push(yes=True)
+    assert b"secret-mod" not in history(hub.path("me/ai-tools-config"))
 
 
 def test_items_that_cannot_opt_in(one):

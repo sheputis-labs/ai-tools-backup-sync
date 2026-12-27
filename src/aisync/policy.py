@@ -8,20 +8,27 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from . import extensions
 from .adapter import Rule, find, load_adapter
 from .checks import bad_name
+from .herdr import is_media
 from .model import SyncClass
 from .state import MISSING, Address, Blob, State
 
 ADAPTERS = {name: load_adapter(name) for name in ("claude", "herdr", "herdr-app")}
 _MEMORY = re.compile(r"claude/(projects/[^/]+/memory|agent-memory)/")
+# Settings of the Herdr app that start no program. A new setting needs an approval.
+_LOOK = re.compile(
+    r"zoom|sounds|theme|colors|appearance|worktrees|pane_scrollbars|minimum_contrast"
+    r"|(ui_)?font(_\w+)?|terminal_(line_height|cell_width|scroll_speed|opacity|padding)"
+)
 _UNITS = {
     ("claude", "skills"): 3,
     ("claude", "agents"): 3,
     ("claude", "commands"): 3,
     ("claude", "workflows"): 3,
     ("claude", "output-styles"): 3,
-    ("claude", "dev-mods"): 4,
+    ("claude", extensions.AREA): 3,
     ("herdr-app", "mods"): 3,
 }
 _KEY_UNITS = {
@@ -30,6 +37,7 @@ _KEY_UNITS = {
         "env": 2,
         "enabledPlugins": 2,
         "extraKnownMarketplaces": 2,
+        "pluginConfigs": 2,
         "modelSettings": 2,
     },
     "claude/.claude.json": {"mcpServers": 2},
@@ -85,10 +93,14 @@ def refusal(address: Address) -> str:
     parts = file.split("/")
     if parts[0] not in ADAPTERS or len(parts) < 2:
         return "is not a file of a known tool"
-    outside = parts[:2] == ["claude", "~"] and len(parts) > 2
+    outside = parts[1] == "~" and len(parts) > 2
+    if outside and parts[0] != "claude" and not is_media(file):
+        return "is outside the folder of its tool"
     names = parts[2:] if outside else parts[1:]
     if "~" in names or bad_place("/".join(names)):
         return "has a path that is not valid"
+    if parts[1] == extensions.AREA and not (len(parts) > 3 and extensions.valid_name(parts[2])):
+        return "has no valid plugin name"
     if outside or key[:1] == ("mcpServers",):
         return ""
     rule = _rule(address)
@@ -108,7 +120,11 @@ def needs_approval(address: Address, value: Any) -> bool:
         return _runs(value)
     if file.startswith(("claude/themes/", "herdr-app/themes/", "herdr-app/layouts/")):
         return False
-    if file.startswith("claude/~/") or key[:1] in (("env",), ("mcpServers",)):
+    if file == "herdr-app/settings.json" and key[:1] and _LOOK.fullmatch(key[0]):
+        return False
+    if extensions.is_entry(address, value):
+        return False  # the plugin itself needed an approval
+    if file.split("/")[1] == "~" or key[:1] in (("env",), ("mcpServers",)):
         return True
     if _MEMORY.match(file) and file.endswith(".md"):
         return False  # notes, like CLAUDE.md

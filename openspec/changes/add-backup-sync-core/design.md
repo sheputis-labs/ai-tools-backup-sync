@@ -210,6 +210,12 @@ A skill is a folder, so it moves as a folder: instructions, scripts, references,
 
 A plugin from a public marketplace moves as a name and a source. A plugin or mod that exists only on the machine has no source to install from. The first machine has one in `~/.claude/dev-mods`. The tool copies the source files of these items, without build output, and flags them as executable content. It installs them on the target through a local marketplace folder that `aisync` manages.
 
+Claude Code loads a mod from `dev-mods` only in the session that made it, and deletes the folder after some time. So a copy at the same place has no use on another machine. The portable name of a self-made plugin is `claude/@plugins/<name>`. On a target, the files go to `~/.claude/aisync-plugins/<name>`, and `aisync` writes the catalog file of that marketplace. Two entries in `settings.json` declare the marketplace and turn the plugin on. Claude Code then loads the plugin at its next start, with no install command. This was tested with version 2.1.358. A mod that Claude Code deleted does not count as a deletion by the user.
+
+A marketplace is public if one of four public hosts gives its content without a sign-in. The question uses an empty home folder, so no stored credential can change the answer. All other sources count as private. The answers stay in the state folder, so `status` needs no network.
+
+Build output does not sync, unless a file of the plugin names it, for example `dist/server.js`.
+
 Styling means Claude Code themes, output styles, and status line, plus Herdr themes, layouts, icons, sounds, fonts, and colors. The tool does not copy font files, because of licenses. It reports a font that is missing on the target. A sound or an icon that a setting names moves with the setting.
 
 ### 18. Native Windows from the first version
@@ -251,7 +257,7 @@ ai-tools-config
   aisync.toml               format version, rules, variables, role names
   base/claude/...  base/herdr/...
   base/files.json           executable flags and links, one such file in each layer
-  extensions/...            source of self-made plugins and mods
+  base/claude/@plugins/...  source of self-made plugins and mods
   layers/os/<os>/...  layers/role/<role>/...
 
 ai-tools-config-private     optional

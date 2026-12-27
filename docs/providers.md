@@ -109,10 +109,10 @@ Folder: `~/.claude`, or the folder in `CLAUDE_CONFIG_DIR`. The file `.claude.jso
 <!-- rules:claude -->
 | Result | Items |
 |---|---|
-| Syncs | `CLAUDE.md`<br>`AGENTS.md`<br>`rules/*`<br>`keybindings.json`<br>`skills/*`<br>`agents/*`<br>`commands/*`<br>`workflows/*`<br>`output-styles/*`<br>`themes/*`<br>`dev-mods/*/*` (self-made, exists only on this machine)<br>`settings.json > $schema`<br>`settings.json > model`<br>`settings.json > effortLevel`<br>`settings.json > attribution`<br>`settings.json > includeCoAuthoredBy`<br>`settings.json > language`<br>`settings.json > cleanupPeriodDays`<br>`settings.json > switchModelsOnFlag`<br>`settings.json > agentPushNotifEnabled`<br>`settings.json > alwaysThinkingEnabled`<br>`settings.json > autoMemoryEnabled`<br>`settings.json > modelSettings > *`<br>`settings.json > theme`<br>`settings.json > tui`<br>`settings.json > outputStyle`<br>`settings.json > statusLine`<br>`settings.json > permissions` (changes what the agent can do)<br>`settings.json > apiKeyHelper`<br>`settings.json > awsAuthRefresh`<br>`settings.json > awsCredentialExport`<br>`settings.json > otelHeadersHelper`<br>`settings.json > env > CLAUDE_CODE_*`<br>`settings.json > env > DISABLE_*`<br>`.claude.json > theme`<br>`.claude.json > editorMode` |
+| Syncs | `CLAUDE.md`<br>`AGENTS.md`<br>`rules/*`<br>`keybindings.json`<br>`skills/*`<br>`agents/*`<br>`commands/*`<br>`workflows/*`<br>`output-styles/*`<br>`themes/*`<br>`@plugins/*` (self-made plugins and mods, from `dev-mods` or a local marketplace)<br>`settings.json > $schema`<br>`settings.json > model`<br>`settings.json > effortLevel`<br>`settings.json > attribution`<br>`settings.json > includeCoAuthoredBy`<br>`settings.json > language`<br>`settings.json > cleanupPeriodDays`<br>`settings.json > switchModelsOnFlag`<br>`settings.json > agentPushNotifEnabled`<br>`settings.json > alwaysThinkingEnabled`<br>`settings.json > autoMemoryEnabled`<br>`settings.json > modelSettings > *`<br>`settings.json > theme`<br>`settings.json > tui`<br>`settings.json > outputStyle`<br>`settings.json > statusLine`<br>`settings.json > permissions` (changes what the agent can do)<br>`settings.json > apiKeyHelper`<br>`settings.json > awsAuthRefresh`<br>`settings.json > awsCredentialExport`<br>`settings.json > otelHeadersHelper`<br>`settings.json > env > CLAUDE_CODE_*`<br>`settings.json > env > DISABLE_*`<br>`.claude.json > theme`<br>`.claude.json > editorMode` |
 | Stays local: account, employer, or client | `agent-memory/*`<br>`projects/*/memory`<br>`settings.json > autoMode` (describes the environment of the user)<br>`settings.json > env > OTEL_*` (endpoint or telemetry target)<br>`settings.json > env > CLAUDE_CODE_ENABLE_TELEMETRY` (endpoint or telemetry target)<br>`settings.json > env > *_URL` (endpoint or telemetry target)<br>`settings.json > env > *_ENDPOINT` (endpoint or telemetry target)<br>`settings.json > env > *_PROXY` (endpoint or telemetry target)<br>`settings.json > env > *_proxy` (endpoint or telemetry target) |
-| You decide first | `hooks/*` (no setting names this file)<br>`cc-plugin-*` (data that a mod stored)<br>`plugins/data/*` (data that a plugin stored)<br>`plugins/store/*` (data that a mod stored)<br>`settings.json > env > *TOKEN*` (the name suggests a secret)<br>`settings.json > env > *SECRET*` (the name suggests a secret)<br>`settings.json > env > *PASSWORD*` (the name suggests a secret)<br>`settings.json > env > *API_KEY*` (the name suggests a secret)<br>`settings.json > env > *CREDENTIAL*` (the name suggests a secret) |
-| Never syncs | `skills/synced` (claude.ai supplies these skills)<br>`skills/.*`<br>`projects/*/*`<br>`projects/*`<br>`plugins/*` (settings.json names the plugins)<br>`.credentials.json*`<br>`.DS_Store`<br>`.last-*`<br>`*.bak*`<br>`*.lock`<br>`backups`<br>`cache`<br>`daemon`<br>`daemon-*`<br>`debug`<br>`downloads`<br>`file-history`<br>`history.jsonl`<br>`ide`<br>`jobs`<br>`logs`<br>`mcp-needs-auth-cache.json`<br>`paste-cache`<br>`plans`<br>`session-env`<br>`sessions`<br>`shell-snapshots`<br>`state`<br>`stats-cache.json`<br>`statsig`<br>`tasks`<br>`teams`<br>`telemetry`<br>`todos`<br>`usage-data`<br>`rm-guard`<br>`.claude.json > projects` (trust choices and history)<br>`.claude.json > *` |
+| You decide first | `dev-mods/*/*` (a mod without a valid plugin.json)<br>`hooks/*` (no setting names this file)<br>`cc-plugin-*` (data that a mod stored)<br>`plugins/data/*` (data that a plugin stored)<br>`plugins/store/*` (data that a mod stored)<br>`settings.json > env > *TOKEN*` (the name suggests a secret)<br>`settings.json > env > *SECRET*` (the name suggests a secret)<br>`settings.json > env > *PASSWORD*` (the name suggests a secret)<br>`settings.json > env > *API_KEY*` (the name suggests a secret)<br>`settings.json > env > *CREDENTIAL*` (the name suggests a secret) |
+| Never syncs | `skills/synced` (claude.ai supplies these skills)<br>`skills/.*`<br>`aisync-plugins` (aisync writes this folder)<br>`projects/*/*`<br>`projects/*`<br>`plugins/*` (settings.json names the plugins)<br>`.credentials.json*`<br>`.DS_Store`<br>`.last-*`<br>`*.bak*`<br>`*.lock`<br>`backups`<br>`cache`<br>`daemon`<br>`daemon-*`<br>`debug`<br>`downloads`<br>`file-history`<br>`history.jsonl`<br>`ide`<br>`jobs`<br>`logs`<br>`mcp-needs-auth-cache.json`<br>`paste-cache`<br>`plans`<br>`session-env`<br>`sessions`<br>`shell-snapshots`<br>`state`<br>`stats-cache.json`<br>`statsig`<br>`tasks`<br>`teams`<br>`telemetry`<br>`todos`<br>`usage-data`<br>`rm-guard`<br>`.claude.json > projects` (trust choices and history)<br>`.claude.json > *` |
 <!-- end -->
 
 The tool decides these items by their content:
@@ -122,7 +122,9 @@ The tool decides these items by their content:
 | Status line script, and scripts that a hook or a helper names | Sync, also without a rule for the file name |
 | Files that `CLAUDE.md` imports with `@` | Sync inside the Claude folder. For other files in your home folder, you decide first. Files outside your home folder stay local |
 | Hooks in `settings.json` | Sync, one by one. A hook that Herdr manages is installed again with `herdr integration install claude` |
-| `enabledPlugins` and `extraKnownMarketplaces` | The official marketplace syncs. All others stay local, because the tool cannot confirm yet that they are public |
+| `enabledPlugins`, `extraKnownMarketplaces`, and `pluginConfigs` | Sync if the marketplace is public. All others stay local. An enabled and a disabled plugin both keep their state |
+| A marketplace that is a folder on this machine | Stays local. For the source files of each plugin in it, you decide first |
+| Self-made plugins and mods in `dev-mods/` | Sync as source files. On another machine they go to `aisync-plugins/`, and Claude Code loads them at its next start |
 | MCP servers of the user | A local command syncs. A server on a private host stays local. For another remote server, you decide first |
 | MCP servers of one project | Stay local |
 
@@ -131,8 +133,15 @@ Important:
 - Sign in to Claude Code again on each machine. Credentials never sync.
 - Memories stay local by default, because they can hold private facts. They have no backup until you opt in.
 - Claude Code downloads the enabled plugins at start, so the plugin cache does not sync.
+- To find out if a marketplace is public, the tool asks GitHub, GitLab, Bitbucket, or Codeberg without a sign-in. The commands `check`, `resolve`, `push`, `pull`, and `export` do this one time each day. Other hosts count as private.
+- To sync a private marketplace, run `aisync classify "claude/settings.json > extraKnownMarketplaces > NAME" sync`. Its plugins follow.
+- Claude Code keeps sensitive plugin options in its own store. `aisync check` names them. Set them on each machine with `claude plugin configure`.
+- If two machines have different skills with the same name, the pull asks which one to keep. It never mixes their files.
+- The analysis names the programs and MCP servers that a skill needs, as far as its scripts and its first block name them.
+- Links inside a skill do not sync. The analysis reports them.
 - Skills and plugins from claude.ai follow your account by themselves.
-- A mod in `dev-mods/` has no marketplace. Without a sync, this machine has the only copy.
+- Claude Code deletes old folders in `dev-mods/`. After a push, the repository has a copy, and a pull brings the mod back.
+- Dependencies, test caches, and build output of a self-made plugin do not sync. A build folder syncs if a file of the plugin names it.
 - On Windows, the status line runs in Git Bash, or in PowerShell without Git Bash.
 - `keybindings.json` syncs. Claude Code keeps some keys for itself, for example Ctrl+C, and the analysis reports a binding for one of them.
 
@@ -165,7 +174,7 @@ Folder: `~/.config/herdr-app`, or the folder in `HERDR_APP_HOME`. The Windows fo
 |---|---|
 | Syncs | `settings.json` (can name programs and files)<br>`programs.json`<br>`AGENTS.local.md`<br>`shared.json > layout` |
 | You decide first | `keys.json` (cannot tell if this shipped file has changes)<br>`themes/*` (cannot tell if this shipped file has changes)<br>`mods/*`<br>`layouts/*` |
-| Never syncs | `AGENTS.md`<br>`CLAUDE.md`<br>`*.d.ts`<br>`frame`<br>`icons`<br>`view.json`<br>`window.json`<br>`windows.json`<br>`seen.json`<br>`installed.json`<br>`data`<br>`telemetry`<br>`update-notes*`<br>`*.sock`<br>`*.error`<br>`*.reset-*`<br>`*.corrupt-*`<br>`.DS_Store`<br>`shared.json > *` (state of this machine) |
+| Never syncs | `AGENTS.md`<br>`CLAUDE.md`<br>`*.d.ts`<br>`fonts` (font files do not sync)<br>`frame`<br>`icons`<br>`view.json`<br>`window.json`<br>`windows.json`<br>`seen.json`<br>`installed.json`<br>`data`<br>`telemetry`<br>`update-notes*`<br>`*.sock`<br>`*.error`<br>`*.reset-*`<br>`*.corrupt-*`<br>`.DS_Store`<br>`shared.json > *` (state of this machine) |
 <!-- end -->
 
 The tool compares mods and layout names with `installed.json`, the record of the shipped files:
@@ -189,7 +198,9 @@ Important:
 
 - An untouched `keys.json` gets new default shortcuts on a Herdr upgrade. An edited file does not.
 - Herdr writes `AGENTS.md`, `*.d.ts`, `frame/`, and `icons/` again at each start. Put your notes in `AGENTS.local.md`.
-- Mods, `programs.json`, and `settings.json` can start programs. A pull will ask for approval.
+- Mods, `programs.json`, and the setting `core` can start programs. A pull asks for approval. It does not ask for look settings, for example a font.
+- Sounds, icons, and images sync if a setting, a layout, or `programs.json` names them. They can also be in another folder of your home folder. A file with other content at the same place stays.
+- Font files never sync, also not inside a mod. If a machine does not have a font that a layout or a setting names, the check and the pull report it.
 - Herdr adds `jsconfig.json` and `gpui-kit.d.ts` to mod folders. The tool ignores these files.
 
 ## Codex

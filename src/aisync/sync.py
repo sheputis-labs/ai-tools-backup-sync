@@ -14,20 +14,23 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import secretcli
+from . import extensions, secretcli
 from . import vault as vaults
 from .analysis import Report, analyze, tool_versions
 from .archive import VAULT, Archive, decrypt, is_encrypted, unpack
-from .checks import programs_of
+from .checks import BUNDLED_FONTS, front_matter, programs_of, server_id
 from .connect import SYNCED, check_repository
 from .content import Piece
 from .documents import parse
 from .findings import Finding, Severity
+from .fonts import named_fonts
 from .github import GitHub
+from .herdr import app_fonts
 from .inventory import collect
 from .live import (
     Local,
     Values,
+    Write,
     WriteError,
     Writer,
     always_hold,
@@ -41,7 +44,7 @@ from .live import (
     unknown_values,
 )
 from .machine import Machine
-from .merge import Conflict, Merged, merge3, merge_text
+from .merge import Conflict, Merged, merge3, merge_text, whole_folders
 from .model import Item, SyncClass
 from .policy import label, unit_needs_approval, unit_of
 from .private import write_private
@@ -216,7 +219,11 @@ class Engine:
                 local.held[tool, ()] = "has no folder on this machine"
         for area in local.held:
             local.state.take(base, area)
+        if not self.private and "claude" not in local.missing:
+            self._self_made(local, base, keep)
         merged = merge3(base, local.state, remote.state, keep=keep)
+        sides = {"local": local.state, "remote": remote.state}
+        whole_folders(merged, base, sides, keep, unit_of)
         for unit in side.orphans(remote.state) if source is None else ():
             if keep == "local":
                 local.held[unit] = "is no longer opted in"
@@ -224,6 +231,20 @@ class Engine:
                 merged.state.take(State(), unit)
                 merged.outgoing.append(unit)
         return View(report, values, local, base, remote, merged, side)
+
+    def _self_made(self, local: Local, base: State, keep: str) -> None:
+        """Claude Code deletes old mods. That is not a decision of the user, so the copy in
+        the repository stays, and a pull brings it back as a plugin of this machine."""
+        known = extensions.names_in(local.state) | extensions.listed(self.machine)
+        for name in sorted(extensions.names_in(base) - known):
+            for address in (extensions.unit(name), extensions.switch(name)):
+                if keep == "local":
+                    base.take(State(), address)
+                    base.take(State(), extensions.MARKET_ADDRESS)
+                else:
+                    local.held[address] = "is no longer on this machine. A pull brings it back"
+                    local.state.take(base, address)
+        extensions.declare(local.state, self.machine)
 
     def _plan(self, title: str, before: State, after: State, units: Iterable[Address]) -> None:
         units = list(units)
@@ -378,8 +399,13 @@ class Engine:
         for conflict in conflicts:
             self._resolve(conflict, view, result, target, base, wanted)
         self._get_secrets(view, target, wanted)
+        wanted.sort(key=lambda u: is_data(u[0]))  # a setting can depend on a file
         for unit in list(wanted):
-            reason = self._unready(view, target, unit) or self._refused(view, target, unit)
+            reason = (
+                self._unready(view, target, unit)
+                or self._no_plugin(target, unit)
+                or self._refused(view, target, unit)
+            )
             if reason:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
@@ -548,6 +574,16 @@ class Engine:
             return f"needs a folder for {', '.join(sorted(variables))}. Pull again in a terminal"
         return ""
 
+    @staticmethod
+    def _no_plugin(target: State, unit: Address) -> str:
+        """Without its files, Claude Code reports an error for a plugin at each start."""
+        if target.get(unit) is MISSING:
+            return ""
+        name, names = extensions.switched(unit), extensions.names_in(target)
+        if (name and name not in names) or (unit == extensions.MARKET_ADDRESS and not names):
+            return "its plugin is not on this machine"
+        return ""
+
     def _refused(self, view: View, target: State, unit: Address) -> str:
         """Ask before code reaches this machine. `--yes` does not count here."""
         if not unit_needs_approval(target, unit):
@@ -571,6 +607,9 @@ class Engine:
         write_private(self.approved_file, json.dumps(approved, indent=1).encode())
 
     def _resolve(self, conflict: Conflict, view, result, target, base, wanted) -> None:
+        if conflict.folder:
+            self._resolve_folder(conflict.address, view, result, target, base, wanted)
+            return
         unit, address = unit_of(conflict.address), conflict.address
         if not self.interactive:
             base.take(view.base, address)
@@ -605,6 +644,30 @@ class Engine:
             target.put(address, value)
             if unit not in wanted and not equal(value, conflict.local):
                 wanted.append(unit)
+
+    def _resolve_folder(self, unit: Address, view, result, target, base, wanted) -> None:
+        """This machine and the repository have different folders with the same name."""
+        if not self.interactive:
+            base.take(view.base, unit)
+            result.left[unit] = "another one has this name. Pull in a terminal to decide"
+            return
+        self.say(f"\n{label(unit)} is not the same on this machine and in the repository:")
+        self.say("    - this machine    + repository")
+        if view.report.scan_error:
+            self.say(f"    not shown, because of the secret scan: {view.report.scan_error}")
+        else:
+            self._lines(view.local.state, view.remote.state, unit)
+        for text in ("l  keep this machine", "r  take the repository", "s  decide later"):
+            self.say(f"    {text}")
+        answer = self._same_answer
+        while answer not in ("l", "r", "s"):
+            answer = self.ask("  > ").strip().lower()
+        if answer == "s":
+            base.take(view.base, unit)
+            result.left[unit] = "not decided"
+        elif answer == "r":
+            target.take(view.remote.state, unit)
+            wanted.append(unit)
 
     def _edit(self, conflict: Conflict) -> Any:
         """Edit both versions in an editor. The live file never sees conflict marks."""
@@ -659,8 +722,22 @@ class Engine:
             except WriteError as error:
                 for address in files[file]:
                     self._leave(result, view, target, base, address, str(error))
+        self._catalog(files, snapshot, copies)
         write_private(self.copies_file, json.dumps(copies, indent=1).encode())
         self._after_write(files)
+
+    def _catalog(self, files: Iterable[str], snapshot: Snapshot, copies: dict[str, str]) -> None:
+        """List the self-made plugins of this machine for Claude Code."""
+        root = extensions.claude_folder(self.machine)
+        if not any(f.startswith(extensions.unit("")[0]) for f in files):
+            return
+        path, content = extensions.catalog_file(root), extensions.catalog(root)
+        if content == (path.read_bytes() if path.is_file() else None):
+            return
+        name = f"claude/{extensions.FOLDER}/catalog"
+        execute(
+            Write(name, path, lambda _: content, expected=fingerprint_of(path)), snapshot, copies
+        )
 
     def _after_write(self, files: Iterable[str]) -> None:
         program = self.machine.which("herdr")
@@ -681,18 +758,45 @@ class Engine:
                 return
 
     def _programs(self, view: View, target: State, wanted: list[Address]) -> None:
+        """Say what new items need and this machine does not have."""
+        servers = {str(k) for k in target.data.get("claude/.claude.json", {}).get("mcpServers", {})}
+        claude = collect(self.machine)["claude"] or []
+        servers |= {i.key[1] for i in claude if i.key[:1] == ("mcpServers",)}
+        servers = {server_id(name) for name in servers}
         for unit in wanted:
             for file, value in target.under(unit):
-                if isinstance(value, Blob) and value.text is not None:
-                    tool, _, path = file.partition("/")
-                    item = Item(tool, path, SyncClass.SYNC)
-                    needs = programs_of(item, [Piece(item, value.text)], [])
-                    missing = sorted(p for p in needs if self.machine.which(p) is None)
-                    if missing:
-                        self.say(f"    {file} needs {', '.join(missing)}, which is not installed")
+                value = {unit[1][-1]: value} if unit[1] else value
+                for text in self._missing(file, value, servers):
+                    self.say(f"    {file} needs {text}")
+
+    def _missing(self, file: str, value: Any, servers: set[str]) -> Iterator[str]:
+        if isinstance(value, Blob) and value.text is not None:
+            tool, _, path = file.partition("/")
+            piece = Piece(Item(tool, path, SyncClass.SYNC), value.text)
+            programs = programs_of(piece.item, [piece], [])
+            programs = sorted(p for p in programs if self.machine.which(p) is None)
+            if programs:
+                yield f"{', '.join(programs)}, which is not installed"
+            for name in sorted(front_matter(piece)[1] - servers):
+                yield f"the MCP server {name}, which is not on this machine"
+        elif file.startswith("herdr-app/"):
+            names = named_fonts(value) - BUNDLED_FONTS
+            available = app_fonts(self.machine) if names else None
+            for name in sorted(n for n in names if available and n.lower() not in available):
+                yield f"the font {name}, which is not installed"
 
     def _report(self, result: Result) -> None:
         self.say(f"{len(result.written)} changes written.")
+        if any(k[:1] == ("enabledPlugins",) for _, k in result.written):
+            self.say("Claude Code gets the new plugins at its next start.")
+        area = extensions.unit("")[0]
+        mods = sorted({f.split("/")[2] for f, _ in result.written if f.startswith(area)})
+        if self.private and mods:
+            # The two entries in settings.json belong to the portable repository.
+            folder = extensions.claude_folder(self.machine) / extensions.FOLDER
+            self.say(f"To load the plugins, run: claude plugin marketplace add {folder}")
+            for name in mods:
+                self.say(f"  claude plugin install {name}@{extensions.MARKET}")
         for address, reason in result.left.items():
             self.say(f"  left as it is: {label(address)}: {reason}")
 

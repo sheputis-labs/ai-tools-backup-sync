@@ -322,7 +322,7 @@ class Writer:
         return Write(file, path, build, private=private, expected=expected, shared=names)
 
     def _check_parents(self, file: str, path: Path) -> None:
-        if file.startswith("claude/~/") or file in SHARED_FILES:
+        if file.split("/")[1] == "~" or file in SHARED_FILES:
             return
         depth = len(file.split("/")) - 2
         for parent in list(path.parents)[:depth]:
@@ -339,8 +339,13 @@ class Writer:
             return Write(file, path, lambda _: None, expected=expected)
         if blob.link:
             return Write(file, path, None, link=self.values.render(blob.link), expected=expected)
+        new = file.split("/")[1] == "~" and self.local.state.get((file, ())) is MISSING
         text = blob.text
         content = blob.content if text is None else self.values.render(text).encode()
+
+        if new and path.is_file() and path.read_bytes().replace(b"\r\n", b"\n") != content:
+            # Nothing on this machine names the file yet, so the plan did not show its content.
+            raise WriteError("another file is at this place. Move it away, then pull again")
 
         def build(old: bytes | None) -> bytes:
             crlf = old is not None and b"\r\n" in old and not content.startswith(b"#!")
@@ -409,7 +414,8 @@ class Writer:
 
 
 def _change(data: Any, key: tuple[str, ...], value: Any) -> None:
-    for part in key[:-1]:
+    top, parents = data, key[:-1]
+    for part in parents:
         if not isinstance(data.get(part), Mapping):
             if value is MISSING:
                 return
@@ -419,6 +425,8 @@ def _change(data: Any, key: tuple[str, ...], value: Any) -> None:
         data[key[-1]] = value
     elif key[-1] in data:
         del data[key[-1]]
+        if not data and parents:
+            _change(top, parents, MISSING)  # an empty table can be an error for the tool
 
 
 def execute(write: Write, snapshot: Snapshot, copies: dict[str, str]) -> None:

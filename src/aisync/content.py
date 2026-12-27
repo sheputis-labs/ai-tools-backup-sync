@@ -6,12 +6,20 @@ from pathlib import Path
 from typing import Any
 
 from .documents import DocumentError, get_path, load
+from .fonts import SUFFIXES
 from .herdr import GENERATED
 from .inventory import locate
 from .machine import Machine
 from .model import Item
+from .shell import interpreter, is_shell
 
-SKIP_FOLDERS = {".git", "node_modules", "__pycache__", ".venv", ".pytest_cache", ".ruff_cache"}
+SKIP_FOLDERS = {
+    *(".git", "node_modules", "__pycache__", ".venv"),
+    *(".pytest_cache", ".ruff_cache", ".mypy_cache", ".nyc_output", ".turbo", ".cache"),
+}
+# Only for plugins and mods. A skill can use these names for its own content.
+BUILD_FOLDERS = {"dist", "build", "out", "target", "coverage"}
+CODE_SUFFIXES = {".json", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".sh", ".py"}
 
 
 @dataclass(frozen=True)
@@ -29,8 +37,16 @@ class Piece:
     @property
     def script(self) -> bool:
         shell = (".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd")
-        name = self.file or self.item.path
-        return not self.key and (self.text.startswith("#!") or name.lower().endswith(shell))
+        return not self.key and (self.text.startswith("#!") or self.name.endswith(shell))
+
+    @property
+    def name(self) -> str:
+        return (self.file or self.item.path).lower()
+
+    @property
+    def shell(self) -> bool:
+        """A script for a Unix shell, and not for Python or Node."""
+        return self.script and is_shell(self.name, interpreter(self.text))
 
 
 def files_of(machine: Machine, item: Item) -> list[tuple[str, Path]]:
@@ -40,15 +56,43 @@ def files_of(machine: Machine, item: Item) -> list[tuple[str, Path]]:
         return []
     if start.is_file():
         return [("", start)]
-    found = []
-    for folder, names, files in start.walk():
-        names[:] = sorted(n for n in names if n not in SKIP_FOLDERS)
+    build = BUILD_FOLDERS if item.group == "plugins" else set()
+    found = list(_walk(start, item, build))
+    if build:
         found += [
-            (file.relative_to(start).as_posix(), file)
-            for file in (folder / name for name in sorted(files))
-            if file.name not in GENERATED and file.is_file() and not file.is_symlink()
+            e for name in _named_builds(start, found) for e in _walk(start / name, item, build)
         ]
-    return found
+    return sorted((file.relative_to(start).as_posix(), file) for file in found)
+
+
+def _walk(start: Path, item: Item, build: set[str]) -> Iterator[Path]:
+    for folder, names, files in start.walk():
+        names[:] = sorted(n for n in names if n not in SKIP_FOLDERS | build)
+        for file in (folder / name for name in files):
+            font = item.tool == "herdr-app" and file.suffix.lower() in SUFFIXES
+            if file.name not in GENERATED and not font and file.is_file() and not file.is_symlink():
+                yield file
+
+
+def _named_builds(start: Path, sources: list[Path]) -> list[str]:
+    """Build folders at the top that the plugin itself uses, for example `dist/server.js`."""
+    names = [n for n in sorted(BUILD_FOLDERS) if (start / n).is_dir()]
+    texts = [f.read_bytes() for f in sources if f.suffix in CODE_SUFFIXES] if names else []
+    return [n for n in names if any(f"{n}/".encode() in text for text in texts)]
+
+
+def left_out(machine: Machine, item: Item) -> tuple[list[str], list[str]]:
+    """Links and font files in a folder item. They do not sync."""
+    start = locate(machine, item)
+    links, fonts = [], []
+    if item.key or item.link_target or not start.is_dir():
+        return links, fonts
+    for folder, names, files in start.walk():
+        links += [folder / n for n in (*names, *files) if (folder / n).is_symlink()]
+        names[:] = [n for n in names if n not in SKIP_FOLDERS]
+        if item.tool == "herdr-app":
+            fonts += [folder / n for n in files if Path(n).suffix.lower() in SUFFIXES]
+    return [[p.relative_to(start).as_posix() for p in sorted(g)] for g in (links, fonts)]
 
 
 def value_of(machine: Machine, item: Item) -> Any:

@@ -6,7 +6,8 @@ from collections.abc import Iterable, Iterator, Mapping
 
 from .content import Piece
 from .findings import Finding, Severity
-from .model import Item
+from .fonts import named_fonts
+from .model import Item, SyncClass
 from .shell import (
     DIALECT,
     LINUX_ONLY,
@@ -14,6 +15,8 @@ from .shell import (
     SHELLS,
     WINDOWS_ONLY,
     command_programs,
+    file_programs,
+    front_matter_needs,
     script_programs,
     without_comments,
 )
@@ -23,6 +26,7 @@ BLOCK, WARN, INFO = Severity.BLOCK, Severity.WARN, Severity.INFO
 NOT_MAC, NOT_LINUX, NOT_WINDOWS = ("linux", "windows"), ("macos", "windows"), ("macos", "linux")
 _REST = r"[^\s\"'`<>|;,)\]}\N{REPLACEMENT CHARACTER}]*"
 _START = r"(?<![\w.~\N{REPLACEMENT CHARACTER}/\\-])"
+BUNDLED_FONTS = {"JetBrains Mono", "Geist Mono", "Geist"}  # part of the Herdr app
 _EXAMPLE_USERS = {"you", "user", "username", "me", "name", "yourname", "example", "runner"}
 _PATHS = (
     ("home", re.compile(rf"{_START}(?:/Users|/home)/(?P<user>[\w.@-]+){_REST}")),
@@ -162,6 +166,9 @@ def scripts(piece: Piece) -> Iterator[Finding]:
             "crlf",
             **where,
         )
+    if not name.endswith((".ps1", ".bat", ".cmd")) and not piece.shell:
+        yield from _system_programs(piece.item, file_programs(name, piece.text), where)
+        return
     if name.endswith((".ps1", ".bat", ".cmd")):
         if not name.endswith(".ps1"):
             yield Finding(
@@ -248,9 +255,70 @@ def programs_of(item: Item, item_pieces: Iterable[Piece], lines: Iterable[str]) 
     """Programs that a target must have. Programs of one system have their own finding."""
     found = set().union(*(command_programs(c) for c in lines)) - SHELLS
     for piece in item_pieces:
-        if piece.script and not piece.file.lower().endswith((".ps1", ".bat", ".cmd")):
-            found |= script_programs(piece.text)
+        if not piece.key:
+            found |= file_programs(piece.name, piece.text) | front_matter(piece)[0]
     return found - MAC_ONLY - LINUX_ONLY - WINDOWS_ONLY
+
+
+def front_matter(piece: Piece) -> tuple[set[str], set[str]]:
+    """Programs and MCP servers that a skill, an agent, or a command names."""
+    folders = ("skills/", "agents/", "commands/")
+    if piece.key or not piece.name.endswith(".md") or not piece.item.path.startswith(folders):
+        return set(), set()
+    return front_matter_needs(piece.text)
+
+
+def server_id(name: str) -> str:
+    """Claude Code replaces other characters in the name of a tool."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", name)
+
+
+def servers(item: Item, item_pieces: Iterable[Piece], known: Mapping[str, Item]) -> list[Finding]:
+    """`known` holds the MCP servers of this machine."""
+    found = []
+    for name in sorted(set().union(*(front_matter(p)[1] for p in item_pieces))):
+        server = known.get(name)
+        if server is None:
+            text = f"names the MCP server {name}, which this machine does not have"
+        elif server.cls is not SyncClass.SYNC:
+            text = f"names the MCP server {name}, which stays on this machine"
+        else:
+            continue
+        found.append(Finding("mcp-server", WARN, item, text, name, private=True))
+    return found
+
+
+def fonts(item: Item, data: object, available: set[str] | None, system: str) -> list[Finding]:
+    names = sorted(named_fonts(data) - BUNDLED_FONTS)
+    found = []
+    for name in names:
+        if available is not None and name.lower() not in available:
+            text = f"this machine does not have the font {name}"
+            found.append(Finding("font", WARN, item, text, name, targets=(system,), private=True))
+        text = f"needs the font {name} on each machine. Font files do not sync"
+        found.append(Finding("font", INFO, item, text, name))
+    return found
+
+
+def left_out(item: Item, links: list[str], font_files: list[str]) -> Iterator[Finding]:
+    if links:
+        text = f"holds links that do not sync: {', '.join(links[:5])}"
+        yield Finding("link", WARN, item, text, " ".join(links))
+    if font_files:
+        text = f"holds {len(font_files)} font files, which do not sync"
+        yield Finding("font", INFO, item, text, " ".join(font_files))
+
+
+def plugin(item: Item, lines: Iterable[str], options: list[str]) -> Iterator[Finding]:
+    """Findings for an installed plugin that comes from a marketplace."""
+    programs = set().union(*(command_programs(c) for c in lines))
+    yield from _system_programs(item, programs, {})
+    if options:
+        text = (
+            f"has options that Claude Code keeps in its own store: {', '.join(options)}. "
+            f"On each other machine, run: claude plugin configure {item.key[1]}"
+        )
+        yield Finding("plugin-option", INFO, item, text, " ".join(options))
 
 
 def bad_name(name: str) -> bool:

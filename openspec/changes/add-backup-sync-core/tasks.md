@@ -72,10 +72,10 @@
 
 ## 9. Skills, plugins, and styling
 
-- [ ] 9.1 Write complete skill folders with requirement checks
-- [ ] 9.2 Write plugin and marketplace sync, with the public visibility check
-- [ ] 9.3 Write the sync of self-made plugins and mods through a managed local marketplace
-- [ ] 9.4 Write styling items with linked icons and sounds, and the font check on each operating system
+- [x] 9.1 Write complete skill folders with requirement checks
+- [x] 9.2 Write plugin and marketplace sync, with the public visibility check
+- [x] 9.3 Write the sync of self-made plugins and mods through a managed local marketplace
+- [x] 9.4 Write styling items with linked icons and sounds, and the font check on each operating system
 
 ## 10. Workstation setup
 

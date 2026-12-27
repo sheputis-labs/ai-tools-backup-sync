@@ -9,15 +9,20 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import extensions
 from .adapter import find, load_adapter, walk_file, walk_folder
 from .documents import DocumentError, load
 from .machine import Machine
 from .model import Item, SyncClass
+from .visibility import address
 
 ADAPTER = load_adapter("claude")
-OFFICIAL_MARKETPLACES = {"claude-plugins-official", "builtin"}
+# Marketplaces that each machine has: the official one, the built-in one, and the skills folder.
+EVERYWHERE = {"claude-plugins-official", "builtin", "skills-dir"}
 HERDR_INSTALL = "herdr integration install claude"
 UNCHECKED = "the marketplace is not confirmed as public"
+UNDECLARED = "settings.json does not name its marketplace. Run: claude plugin marketplace add"
+HERE_ONLY = "a folder on this machine. The source files of its plugins sync on their own"
 _CODE = re.compile(r"^(```|~~~).*?^\1[^\n]*$|`[^`\n]*`", re.DOTALL | re.MULTILINE)
 _IMPORT = re.compile(r"(?<!\S)@(\S+)")
 
@@ -26,7 +31,7 @@ def inventory(machine: Machine) -> list[Item] | None:
     root = ADAPTER.folder(machine)
     if not root.is_dir():
         return None
-    walked = (_portable_project(i, machine) for i in walk_folder(ADAPTER, root))
+    walked = [_portable_project(i, machine) for i in walk_folder(ADAPTER, root)]
     items = {(i.path, i.key): i for i in walked}
     if not machine.env.get("CLAUDE_CONFIG_DIR"):
         items |= _state_file(machine)
@@ -38,12 +43,13 @@ def inventory(machine: Machine) -> list[Item] | None:
         items[item.path, item.key] = item
     settings = _data(root / "settings.json")
     # An empty table holds no item, and it must not stop new content from a pull.
-    for name in ("hooks", "enabledPlugins", "extraKnownMarketplaces"):
+    for name in ("hooks", "enabledPlugins", "extraKnownMarketplaces", "pluginConfigs"):
         if settings.get(name) == {}:
             items.pop(("settings.json", (name,)), None)
-    for item in (*_hooks(settings, machine), *_plugins(settings)):
+    for item in (*_hooks(settings, machine), *_plugins(settings, machine)):
         items.pop((item.path, item.key[:1]), None)
         items[item.path, item.key] = item
+    _self_made(items, machine, root)
     for file in _imports(machine, root / "CLAUDE.md"):
         _reference(items, machine, file, "instructions", executable=False)
     for command in _commands(settings):
@@ -144,20 +150,63 @@ def _hook_entries(settings: Mapping) -> Iterator[tuple[tuple[str, ...], Mapping]
                     yield ("hooks", event, str(g), "hooks", str(h)), hook
 
 
-def _plugins(settings: Mapping) -> Iterator[Item]:
-    enabled = settings.get("enabledPlugins")
-    for name in enabled if isinstance(enabled, Mapping) else {}:
-        official = name.rpartition("@")[2] in OFFICIAL_MARKETPLACES
-        yield _plugin_item(("enabledPlugins", name), official)
-    known = settings.get("extraKnownMarketplaces")
-    for name in known if isinstance(known, Mapping) else {}:
-        yield _plugin_item(("extraKnownMarketplaces", name), name in OFFICIAL_MARKETPLACES)
+def marketplaces(machine: Machine) -> dict[str, object]:
+    """Name and source of each marketplace in settings.json."""
+    known = _data(ADAPTER.folder(machine) / "settings.json").get("extraKnownMarketplaces")
+    entries = known.items() if isinstance(known, Mapping) else ()
+    return {str(n): e.get("source") if isinstance(e, Mapping) else None for n, e in entries}
 
 
-def _plugin_item(key: tuple[str, ...], public: bool) -> Item:
-    cls = SyncClass.SYNC if public else SyncClass.ACCOUNT
-    note = "" if public else UNCHECKED
+def _plugins(settings: Mapping, machine: Machine) -> Iterator[Item]:
+    """A plugin has the class of its marketplace."""
+    known = marketplaces(machine)
+    for name in known:
+        cls, note = _marketplace_class(name, known, machine)
+        yield _plugin_item(("extraKnownMarketplaces", name), cls, note)
+    for table in ("enabledPlugins", "pluginConfigs"):
+        plugins = settings.get(table)
+        for name in plugins if isinstance(plugins, Mapping) else {}:
+            cls, note = _marketplace_class(name.rpartition("@")[2], known, machine)
+            yield _plugin_item((table, name), cls, note)
+
+
+def _marketplace_class(
+    name: str, known: Mapping[str, object], machine: Machine
+) -> tuple[SyncClass, str]:
+    if name not in known:
+        if name in EVERYWHERE:
+            return SyncClass.SYNC, ""
+        return SyncClass.ACCOUNT, UNDECLARED
+    if name == extensions.MARKET:
+        return SyncClass.SYNC, "aisync manages it"
+    if extensions.is_local(known[name]):
+        return SyncClass.MACHINE, HERE_ONLY
+    url = address(known[name])
+    if url and machine.public(url):
+        return SyncClass.SYNC, ""
+    return SyncClass.ACCOUNT, UNCHECKED
+
+
+def _plugin_item(key: tuple[str, ...], cls: SyncClass, note: str) -> Item:
     return Item("claude", "settings.json", cls, "plugins", key, note, executable=True)
+
+
+def _self_made(items: dict, machine: Machine, root: Path) -> None:
+    """Give each self-made plugin its portable name, `@plugins/<name>`."""
+    found = extensions.find(machine)
+    for folder, name in found.copies.items():
+        path = folder.relative_to(root).as_posix()
+        if (path, ()) in items:
+            note = f"an older copy of the plugin {name}"
+            items[path, ()] = replace(items[path, ()], cls=SyncClass.MACHINE, note=note)
+    for name, folder in found.folders.items():
+        path = f"{extensions.AREA}/{name}"
+        cls, note = SyncClass.SYNC, "self-made, no marketplace has it"
+        if name in found.markets:
+            cls, note = SyncClass.ASK, f"from the local marketplace {found.markets[name]}"
+        elif folder.is_relative_to(root):
+            items.pop((folder.relative_to(root).as_posix(), ()), None)
+        items[path, ()] = Item("claude", path, cls, "plugins", (), note, executable=True)
 
 
 def _commands(settings: Mapping) -> Iterator[object]:

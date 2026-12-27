@@ -26,7 +26,7 @@ def test_claude_items_on_each_system(machine):
         "brand-new-thing": "ask",
         "skills/mine": "sync",
         "skills/synced": "never",
-        "dev-mods/1/my-mod": "sync",
+        "@plugins/my-mod": "sync",
         "projects/-home-x/memory": "account",
         "projects/-home-x/a.jsonl": "never",
         "plugins/data/some-plugin": "ask",
