@@ -27,7 +27,7 @@ LOCAL_CLASSES = set(SyncClass) - {SyncClass.SYNC}
 # These findings protect one machine, so another machine cannot accept them.
 LOCAL_CHECKS = {"secret", "marker", "machine-value", "private-host"}
 WAITS = "another machine syncs it. Decide for this machine: aisync resolve"
-NAMED = "it was here before a pull that can name it. Decide for this machine: aisync resolve"
+NAMED = "a setting that arrived can name it. Decide for this machine: aisync resolve"
 # A shared folder is only a proposal, and it can reach a command line.
 _SHARED_FOLDER = re.compile(r"~(/[\w@+ -][\w.@+ -]*)*")
 

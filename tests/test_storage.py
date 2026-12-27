@@ -761,3 +761,189 @@ def test_a_stop_during_init_deletes_nothing(one, two, hub, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         one.init(**{"Name of the repository": "another-config"})
     assert not record.exists()
+
+
+def test_the_messages_for_an_item_that_becomes_portable(one, hub):
+    name = "claude/rules/client.md"
+    one.write(".claude/rules/client.md", "text\n")
+    choose(one, name, SyncClass.ACCOUNT)
+    one.init("private")
+    one.opt_in(name, "personal")
+    one.side().push(yes=True)
+    one.side(True).push(yes=True)
+    portable, private = (hub.path(f"me/ai-tools-config{end}") for end in ("", "-private"))
+    assert "rules/client.md" in listing(private).decode()
+    choose(one, name, SyncClass.SYNC)
+    for side in (False, True):
+        one.said.clear()
+        one.side(side).push(yes=True)
+        assert "not sent" not in one.text
+    assert "- claude/rules/client.md" in one.text
+    assert "rules/client.md" in listing(portable).decode()
+    assert "rules/client.md" not in listing(private).decode()
+
+
+# A secret in the items of two repositories.
+
+
+def commit_files(folder: Path) -> str:
+    command = ["git", "-C", str(folder), "grep", "-h", "", "main"]
+    return subprocess.run(command, capture_output=True, check=True).stdout.decode()
+
+
+def server(machine, token: str) -> None:
+    data = {"mcpServers": {"db": {"command": "x", "env": {"TOKEN": token}}}}
+    machine.write(".claude.json", data)
+    choose(machine, "claude/.claude.json > mcpServers > db", SyncClass.SYNC)
+
+
+def to_private(machine, place: str) -> None:
+    choose(machine, place, SyncClass.ACCOUNT)
+    machine.role("personal")
+    machine.opt_in(place, "personal")
+
+
+@pytest.mark.parametrize("answer", ["y", "n"])
+def test_a_short_value_in_an_item_that_changes_the_repository(one, two, hub, answer):
+    server(one, "long-tok-1")
+    one.write(".claude/rules/client.md", "Use long-tok-1 here.\n")
+    one.side().push(yes=True)
+    two.answers = {"hidden": "zq7xk"}
+    two.side().pull()
+    assert (two.home / ".claude/rules/client.md").read_text() == "Use zq7xk here.\n"
+    two.init("private")
+    to_private(two, "claude/rules/client.md")
+    two.answers = {"Delete the copy": answer}
+    two.side().push()
+    two.write(".claude/rules/client.md", "Use zq7xk here, please.\n")
+    two.side(True).push(yes=True)
+    portable, private = (hub.path(f"me/ai-tools-config{end}") for end in ("", "-private"))
+    assert "Use ${aisync:secret:DB_TOKEN} here, please." in commit_files(private)
+    assert b"zq7xk" not in history(private) and b"zq7xk" not in history(portable)
+    assert not (Store.open(two.machine).folder / "moved.json").exists()
+
+
+@pytest.mark.parametrize("old", ["long-tok-1", "zq7xk"])
+def test_an_old_value_in_the_other_repository(one, two, hub, old):
+    server(one, "long-tok-1")
+    one.write(".claude/rules/client.md", "Use long-tok-1 here.\n")
+    one.side().push(yes=True)
+    two.answers = {"hidden": old}
+    two.side().pull()
+    two.init("private")
+    to_private(two, "claude/rules/client.md")
+    two.side().push()
+    two.side(True).push(yes=True)
+    server(two, "long-tok-9")
+    two.write(".claude/CLAUDE.md", "changed\n")
+    two.side().push(yes=True)
+    two.side(True).push(yes=True)
+    private = hub.path("me/ai-tools-config-private")
+    assert "Use ${aisync:secret:DB_TOKEN_2} here." in commit_files(private)
+    assert old.encode() not in history(private)
+    stored = SecretStore(Store.open(two.machine).folder).all()
+    assert (stored["DB_TOKEN"], stored["DB_TOKEN_2"]) == ("long-tok-9", old)
+
+
+def test_a_secret_of_a_private_item_in_a_portable_text(one, hub):
+    one.init("private")
+    data = {"mcpServers": {"db": {"command": "x", "env": {"TOKEN": "long-tok-1"}}}}
+    one.write(".claude.json", data)
+    to_private(one, "claude/.claude.json > mcpServers > db")
+    one.write(".claude/rules/client.md", "Use long-tok-1 here.\n")
+    one.side().push(yes=True)
+    portable = hub.path("me/ai-tools-config")
+    assert "Use ${aisync:secret:DB_TOKEN} here." in commit_files(portable)
+    assert b"long-tok-1" not in history(portable)
+
+
+def test_the_note_of_an_item_that_moves_goes_away(one, two, hub):
+    """The item goes to the private repository and back, in the order of `aisync push`."""
+    place, note = "claude/rules/client.md", Store.open(two.machine).folder / "moved.json"
+    server(one, "long-tok-1")
+    one.write(".claude/rules/client.md", "Use long-tok-1 here.\n")
+    one.side().push(yes=True)
+    two.answers = {"hidden": "zq7xk"}
+    two.side().pull()
+    two.init("private")
+    to_private(two, place)
+    two.interactive = False
+    two.side().push(yes=True)
+    two.side(True).push(yes=True)
+    two.interactive = True
+    two.side().push(yes=True)
+    assert not note.exists()
+    choose(two, place, SyncClass.SYNC)
+    two.side().push(yes=True)
+    two.side(True).push(yes=True)
+    assert not note.exists()
+    for end in ("", "-private"):
+        assert b"zq7xk" not in history(hub.path(f"me/ai-tools-config{end}"))
+
+
+@pytest.fixture
+def both(one, two, hub):
+    """The second machine has both repositories, and a short value for the secret. The value is
+    in one text only, so nothing else tells that it is a secret."""
+    server(one, "long-tok-1")
+    one.write(".claude/rules/client.md", "Rules\nThe login is long-tok-1 today.\n")
+    one.side().push(yes=True)
+    two.answers = {"hidden": "zq7xk"}
+    two.side().pull()
+    two.init("private")
+    two.write(".claude/rules/own.md", "Mine\n")
+    to_private(two, "claude/rules/own.md")
+    two.side(True).push(yes=True)
+    return one, two
+
+
+def push_both(machine) -> None:
+    for private in (False, True):
+        machine.side(private).push(yes=True)
+
+
+def assert_safe(hub, *lines: str) -> None:
+    for end in ("", "-private"):
+        assert b"zq7xk" not in history(hub.path(f"me/ai-tools-config{end}"))
+    private = commit_files(hub.path("me/ai-tools-config-private"))
+    assert all(line.replace("zq7xk", "${aisync:secret:DB_TOKEN}") in private for line in lines)
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_a_line_that_moves_to_the_other_repository(both, hub, interactive):
+    _, two = both
+    note = Store.open(two.machine).folder / "moved.json"
+    two.interactive = interactive
+    two.write(".claude/rules/client.md", "Rules\n")
+    two.side().push(yes=True)
+    assert note.exists() and "zq7xk" not in note.read_text()
+    two.side(True).push(yes=True)  # it has nothing to push, so the note stays
+    two.write(".claude/rules/own.md", "Mine\nThe login is zq7xk today.\n")
+    push_both(two)
+    assert_safe(hub, "The login is zq7xk today.")
+    assert not note.exists()
+
+
+def test_a_private_file_with_a_new_name(both, hub):
+    _, two = both
+    (two.home / ".claude/rules/client.md").rename(two.home / ".claude/rules/new.md")
+    to_private(two, "claude/rules/new.md")
+    push_both(two)
+    assert_safe(hub, "The login is zq7xk today.")
+
+
+def test_a_private_item_that_was_portable_for_some_time(both, hub):
+    one, two = both
+    place, file = "claude/rules/own.md", ".claude/rules/own.md"
+    two.write(".claude/rules/client.md", "Rules\n")
+    choose(two, place, SyncClass.SYNC)
+    two.side().push(yes=True)  # the private repository keeps its old text
+    one.side().pull()
+    one.write(file, "Mine\nThe key: long-tok-1.\n")
+    choose(one, place, SyncClass.SYNC)
+    one.side().push(yes=True)
+    two.side().pull()
+    assert (two.home / file).read_text() == "Mine\nThe key: zq7xk.\n"
+    to_private(two, place)
+    push_both(two)
+    assert_safe(hub, "The key: zq7xk.")

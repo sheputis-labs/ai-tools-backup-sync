@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .policy import unit_of
 from .programs import required
 from .state import MISSING, Address, Blob, State, covers, equal, is_data
 
@@ -55,6 +56,12 @@ def is_set(address: Address) -> bool:
     if file != "claude/settings.json" or len(key) != 2:
         return False
     return key[0] == "hooks" or (key[0] == "permissions" and key[1] in _RULE_LISTS)
+
+
+def _is_one_item(address: Address) -> bool:
+    """True for a table that makes no sense in parts, for example a theme or an MCP server."""
+    file, key = address
+    return unit_of((file, (*key, "x"))) == unit_of(address) and key[:1] != ("permissions",)
 
 
 def merge3(base: State, local: State, remote: State, *, keep: str) -> Merged:
@@ -109,6 +116,11 @@ class _Merge:
         sides = (local, remote)
         if is_set(address) and all(s is MISSING or isinstance(s, list) for s in sides):
             return self.set(address, base if isinstance(base, list) else [], local, remote)
+        gone = isinstance(base, Mapping) and any(s is MISSING for s in sides)
+        if gone and _is_one_item(address):
+            here = local if remote is MISSING else remote
+            if not equal(here, base):  # one side deleted the table, and the other one changed it
+                return self.leaf(address, base, local, remote)
         if any(isinstance(s, Mapping) and s for s in sides) and all(
             s is MISSING or isinstance(s, Mapping) for s in sides
         ):

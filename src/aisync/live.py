@@ -17,7 +17,7 @@ from . import extensions
 from .analysis import Report
 from .before import Before
 from .content import files_of, value_of
-from .documents import DocumentError, load, parse
+from .documents import DocumentError, load, parse, strings
 from .findings import Severity
 from .herdr import UNCHANGED, app_key_changes
 from .inventory import collect, locate
@@ -27,12 +27,12 @@ from .policy import folded, refusal
 from .portable import RoundTripError, same
 from .private import restrict
 from .secrets import (
+    Lines,
     MissingSecrets,
     Placeholders,
     capture_item,
     capture_piece,
-    same_lines,
-    same_names,
+    needed,
 )
 from .shipped import Shipped, apply_difference
 from .sides import IN_PRIVATE, Side
@@ -150,16 +150,39 @@ def capture(
     return local
 
 
-def keep_names(state: State, base: State, known: Mapping[str, str]) -> None:
-    """A place that did not change keeps its secrets from the last sync."""
+def keep_names(state: State, base: State, known: Mapping[str, str], other: State) -> None:
+    """A place that did not change keeps its secrets from the last sync. An item can come from
+    the `other` repository, so the last sync of that one counts too."""
+    lines, texts = Lines(known), {}
+    for side in (base, other):  # the lines of both count, also for a file that both have
+        for file, blob in side.files.items():
+            if needed(text := blob.text or ""):
+                lines.add(text)
+            texts.setdefault(file, text)
+        for data in side.data.values():
+            for _, text in strings(data):
+                lines.add(text, whole=False)
     for file, data in state.data.items():
-        if file in base.data:
-            state.data[file] = same_names(data, base.data[file], known)
-    for file, blob in state.files.items():
-        old = base.files.get(file)
-        texts = (blob.text, old.text) if old and blob != old else (None, None)
-        if None not in texts:
-            state.files[file] = replace(blob, content=same_lines(*texts, known).encode())
+        if data != base.data.get(file):
+            state.data[file] = lines.table(data, _joined(base.data.get(file), other.data.get(file)))
+    # A new file can be an old one with another name.
+    gone = (texts[f] for f in base.files if f not in state.files)
+    gone = "\n".join(text for text in gone if needed(text))
+    # A new file can also be the copy of a file with changes, so the new files come last.
+    for file in sorted(state.files, key=lambda f: (f not in texts, f)):
+        blob = state.files[file]
+        if blob.text and blob != base.files.get(file):
+            text = lines.keep(blob.text, texts.get(file, gone))
+            state.files[file] = replace(blob, content=text.encode())
+            lines.add(text)
+
+
+def _joined(first: Any, second: Any) -> Any:
+    """Two tables as one. The first one wins."""
+    if not (isinstance(first, Mapping) and isinstance(second, Mapping)):
+        return second if first is None else first
+    names = dict.fromkeys([*first, *second])
+    return {name: _joined(first.get(name), second.get(name)) for name in names}
 
 
 def _for_us(choice: Any, machine: Machine, store: Store) -> bool:

@@ -89,6 +89,8 @@ class Remote:
         self.layers, self.place = layers, place
         self.prefixes = layers or layer_prefixes(machine.os, store.local.roles)
         self.refused: list[tuple[Address, str]] = []
+        self.spelling: dict[str, str] = {}  # how macOS and Windows write a file or a folder
+        self.crowded: set[str] = set()  # places with a second name in another case
         self.skipped: dict[str, list[str]] = {}  # bindings that this system does not get
         self.state = self._effective()
 
@@ -132,7 +134,8 @@ class Remote:
         state, data_files = State(), set()
         for prefix in self.prefixes:
             flags = self._flags(prefix)
-            for name, content in self.tree.items():
+            # In a fixed order, because the first one of two names that differ in case wins.
+            for name, content in sorted(self.tree.items()):
                 file = name.removeprefix(prefix + "/")
                 if file in (name, FLAGS):
                     continue
@@ -152,12 +155,24 @@ class Remote:
     def _add(self, state: State, file: str, blob: Blob) -> None:
         reason = refusal((file, ()))
         if not reason and self.machine.os in ("macos", "windows"):
-            same_name = {folded(f): f for f in state.files}.get(folded(file), file)
-            reason = "" if same_name == file else f"differs from {same_name} only in case"
+            reason = self._other_case(file)
         if reason:
             self.refused.append(((file, ()), reason))
         else:
             state.files[file] = blob
+
+    def _other_case(self, file: str) -> str:
+        """The reason to leave a file out if its name, or the name of its folder, is here in
+        another case. On macOS and Windows, both names are one place."""
+        parts = file.split("/")
+        places = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
+        for place in places:
+            first = self.spelling.get(folded(place), place)
+            if first != place:
+                self.crowded.add(folded(place))
+                return f"differs from {first} only in case"
+        self.spelling |= {folded(place): place for place in places}
+        return ""
 
     def _allowed(self, file: str, data: Mapping, key: tuple[str, ...]) -> dict:
         """Leave out each key that must not come from a repository."""

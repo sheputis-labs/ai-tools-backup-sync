@@ -104,6 +104,16 @@ def strings(value: Any, key: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, 
             yield from strings(child, (*key, str(number)))
 
 
+def numbers(value: Any, key: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], str]]:
+    """Each number in a value as text, with its key path."""
+    if isinstance(value, Mapping | list):
+        pairs = value.items() if isinstance(value, Mapping) else enumerate(value)
+        for name, child in pairs:
+            yield from numbers(child, (*key, str(name)))
+    elif isinstance(value, int | float) and not isinstance(value, bool):
+        yield key, str(value)
+
+
 def readable(content: bytes) -> tuple[str | None, bool]:
     """The text of a file, and True if it is not UTF-8. None for an image and similar files."""
     with suppress(UnicodeDecodeError):

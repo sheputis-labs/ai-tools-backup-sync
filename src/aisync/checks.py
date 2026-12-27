@@ -258,7 +258,7 @@ def commands(item: Item, lines: Iterable[str]) -> Iterator[Finding]:
                 targets=("windows",),
                 proposal="limit",
             )
-        if item.key[0] == "mcpServers" and programs & {"npx", "npm", "pnpm", "yarn"}:
+        if item.key[:1] == ("mcpServers",) and programs & {"npx", "npm", "pnpm", "yarn"}:
             yield Finding(
                 "shell",
                 WARN,

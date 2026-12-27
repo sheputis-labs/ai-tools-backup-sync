@@ -97,3 +97,31 @@
 - [x] 12.2 Restore the archive into an empty home folder in a Linux container
 - [ ] 12.3 Do the first push after the owner approves it
 - [x] 12.4 Write the user guide: setup, new machine, contractor case, conflicts, lost password, leaked secret
+
+## 13. Low findings of the reviews
+
+- [x] 13.1 Keep a short secret in a text file secret if its line moves, changes, or is copied, and if the file gets a new name
+- [x] 13.2 Warn in the plan of a push if a place that held a secret gets a plain value
+- [x] 13.3 Plugin options without the plugin files: find numbers and key names in a marked list, a secret in a table below a secret name, and a secret that is a JSON number
+- [x] 13.4 Do not count a secret with a plain name as a mark of the plugin if no plugin marked it
+- [x] 13.5 Keep the name of a secret after a change of its value, also if the old value stands at another place
+- [x] 13.6 Compare lists in their order when the names of secrets come from the last sync, and make the comparison of very long texts faster
+- [x] 13.7 Give the last synced state to `aisync check` and `aisync resolve`, so that they show the same findings as a push
+- [x] 13.8 Take the lock in `aisync secrets fill` and `aisync secrets backup`, and look for guest mode after the lock in `aisync export`
+- [x] 13.9 Keep a new vault if a pull waits at a question at the same time
+- [x] 13.10 `aisync remove`: name a value of the user that another machine changed, before it goes away
+- [x] 13.11 Names that differ only in case: let a push continue after the answer `l`, complete a renamed skill in one pull, and name an item that a pull leaves out
+- [x] 13.12 Correct two messages: "not sent" after a private item becomes portable, and the reason for a file that the user creates after a stopped pull
+
+## 14. Open low points of the reviews of group 13
+
+None of these points blocks a release. Each one is rare, or it leads to a question too many.
+
+- [ ] 14.1 Warn if a line gets a new variable and also a plain password in the place of the secret
+- [ ] 14.2 Find a password of two or more words in a new line that is indented below the old one, and give no warning for a new heading there
+- [ ] 14.3 Keep the note of a moved line while the other repository has a conflict or an item that waits
+- [ ] 14.4 Find an old short value in a line with a home path if the line moves in the push that changes the password
+- [ ] 14.5 Use each old line only once if two secrets have one value and both lines get new words
+- [ ] 14.6 After a push that stops, give a stored value another name if a different machine took its name
+- [ ] 14.7 Show the warning "held the secret" in `aisync check` too
+- [ ] 14.8 Settle an item whose name got a different case on two machines

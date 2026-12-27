@@ -6,7 +6,7 @@ unknown content counts as executable, and content that never syncs is refused.
 
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from . import extensions
@@ -112,6 +112,21 @@ _SHORT = re.compile(r"~\d+(\.[^/]*)?$")  # `CREDEN~1.JSO` is a second name on Wi
 def folded(path: str) -> str:
     """One form for names that are equal on macOS or Windows."""
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", path).casefold())
+
+
+def spelling(files: Iterable[str]) -> dict[str, str]:
+    """How each file and each folder is written, by its folded name."""
+    places = (f.split("/")[:n] for f in sorted(files) for n in range(1, f.count("/") + 2))
+    return {folded(place): place for place in map("/".join, places)}
+
+
+def spelled(file: str, names: Mapping[str, str]) -> str:
+    """The name of a file on a machine that already has these names, on macOS or Windows."""
+    place = ""
+    for part in file.split("/"):
+        place = f"{place}/{part}" if place else part
+        place = names.get(folded(place), place)
+    return place
 
 
 def _closed(path: str) -> bool:

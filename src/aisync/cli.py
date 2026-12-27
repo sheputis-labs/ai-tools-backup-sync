@@ -397,11 +397,11 @@ def show_check(args: argparse.Namespace) -> int:
     machine = _machine()
     _ask_hosts(machine)
     store = Store.open(machine)
-    known = _secret_store(store).all()
+    options = {"known": _secret_store(store).all(), **_engine().facts()}
     if args.target:
-        report = analyze(machine, store, (args.target,), known=known)
+        report = analyze(machine, store, (args.target,), **options)
     else:
-        report = analyze(machine, store, SYSTEMS, store.profiles(), known=known)
+        report = analyze(machine, store, SYSTEMS, store.profiles(), **options)
     if args.json:
         print(json.dumps(_report_data(report), indent=2))
     else:
@@ -444,9 +444,10 @@ def run_resolve(_: argparse.Namespace) -> int:
     machine = _machine()
     _ask_hosts(machine)
     print()
-    with _engine().lock():
-        store = Store.open(machine)
-        report = resolve(machine, store, secrets=_secret_store(store))
+    engine = _engine()
+    with engine.lock():
+        store = engine.store = Store.open(machine)  # `facts` must see each new decision
+        report = resolve(machine, store, secrets=_secret_store(store), **engine.facts())
     _print_report(report)
     return 0
 
@@ -458,25 +459,34 @@ def _secret_store(store: Store) -> SecretStore:
 def run_secrets(args: argparse.Namespace) -> int:
     machine = _machine()
     store = Store.open(machine)
-    secrets = _secret_store(store)
     if args.action == "list":
-        return secretcli.show(store, secrets)
+        return secretcli.show(store, _secret_store(store))
     if store.guest and args.action != "fill":
         raise InitStopped(GUEST)
     secretcli.require_terminal()
+    engine = _engine()
+    # A pull that waits for an answer writes the vault and the values at its end.
+    with engine.lock():
+        return _change_secrets(args, engine)
+
+
+def _change_secrets(args: argparse.Namespace, engine: Engine) -> int:
+    machine = _machine()
+    store = Store.open(machine)
+    if store.guest and args.action != "fill":
+        raise InitStopped(GUEST)
+    secrets = _secret_store(store)
     if args.action == "forget":
-        with _engine().lock():
-            search = partial(secretcli.holders, machine, Store.open(machine))
-            secrets.load()
-            return secretcli.forget(secrets, args.name, places=search)
+        search = partial(secretcli.holders, machine, store)
+        return secretcli.forget(secrets, args.name, places=search)
     if args.action == "fill":
         return 1 if secretcli.fill(store, secrets) else 0
     if args.action == "change-password":
         secretcli.change_password(store)
         return 0
     known = secrets.all()
-    report = analyze(machine, store, known=known)
-    values = known | {s.name: s.value for s in report.secrets if s.value not in known.values()}
+    report = analyze(machine, store, known=known, **engine.facts())
+    values = known | {s.name: s.value for s in report.secrets}
     purposes = {s.name: s.purpose for s in report.secrets} | secrets.purposes
     fresh = args.action == "new-vault"
     return 0 if secretcli.backup(store, values, purposes, fresh=fresh) else 1
