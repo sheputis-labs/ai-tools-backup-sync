@@ -24,6 +24,17 @@ class Item:
     executable: bool = False  # runs code on the target, so a pull needs approval
     link_target: str = ""
     install: str = ""  # command that installs a `reinstall` item
+    role: str = ""  # only machines with this role get the item
+    locked: bool = False  # can hold credentials, so the class cannot change
+    error: str = ""  # the file does not parse
+
+    @property
+    def file(self) -> str:
+        return f"{self.tool}/{self.path}"
+
+    @property
+    def place(self) -> str:
+        return " > ".join((self.file, *self.key))
 
     def to_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items() if v not in ("", (), False)}

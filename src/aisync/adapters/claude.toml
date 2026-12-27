@@ -135,6 +135,7 @@ note = "settings.json names the plugins"
 [[path]]
 match = ".credentials.json*"
 class = "never"
+locked = true
 
 [[path]]
 match = ".DS_Store"
@@ -437,3 +438,4 @@ note = "trust choices and history"
 [[keys.".claude.json"]]
 match = ["*"]
 class = "never"
+locked = true

@@ -29,6 +29,7 @@ class Rule:
     executable: bool = False
     keys: str = ""  # "json" or "toml": classify each key and not the file
     install: str = ""
+    locked: bool = False
 
     def fits(self, path: tuple[str, ...]) -> bool:
         return len(path) == len(self.match) and self.below(path)
@@ -112,7 +113,7 @@ def walk_file(adapter: Adapter, file: Path, base: Item, rule: Rule) -> Iterator[
         data = load(file, rule.keys).data
     except (DocumentError, OSError) as error:
         reason = str(error) if isinstance(error, DocumentError) else "cannot read the file"
-        yield replace(base, note=reason)
+        yield replace(base, note=reason, error=reason)
         return
     yield from walk_keys(adapter.keys[base.path], data, replace(base, group=rule.group))
 
@@ -140,4 +141,5 @@ def _apply(item: Item, rule: Rule) -> Item:
         note=rule.note,
         executable=rule.executable,
         install=rule.install,
+        locked=rule.locked,
     )
