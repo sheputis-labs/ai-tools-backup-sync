@@ -4,6 +4,7 @@ Someone who can write to the repository must not get code or credentials onto a 
 unknown content counts as executable, and content that never syncs is refused.
 """
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -13,6 +14,7 @@ from .model import SyncClass
 from .state import MISSING, Address, Blob, State
 
 ADAPTERS = {name: load_adapter(name) for name in ("claude", "herdr", "herdr-app")}
+_MEMORY = re.compile(r"claude/(projects/[^/]+/memory|agent-memory)/")
 _UNITS = {
     ("claude", "skills"): 3,
     ("claude", "agents"): 3,
@@ -72,6 +74,11 @@ def _first(rules: tuple[Rule, ...], path: tuple[str, ...]) -> Rule | None:
     return None
 
 
+def bad_place(path: str) -> bool:
+    """True for a path that can leave its folder, or that a system does not allow."""
+    return any(p in ("", ".", "..", ".git") or bad_name(p) for p in path.split("/"))
+
+
 def refusal(address: Address) -> str:
     """The reason why an address of the repository is not valid. Empty if it is valid."""
     file, key = address
@@ -80,7 +87,7 @@ def refusal(address: Address) -> str:
         return "is not a file of a known tool"
     outside = parts[:2] == ["claude", "~"] and len(parts) > 2
     names = parts[2:] if outside else parts[1:]
-    if any(p in ("", ".", "..", "~", ".git") or bad_name(p) for p in names):
+    if "~" in names or bad_place("/".join(names)):
         return "has a path that is not valid"
     if outside or key[:1] == ("mcpServers",):
         return ""
@@ -103,6 +110,8 @@ def needs_approval(address: Address, value: Any) -> bool:
         return False
     if file.startswith("claude/~/") or key[:1] in (("env",), ("mcpServers",)):
         return True
+    if _MEMORY.match(file) and file.endswith(".md"):
+        return False  # notes, like CLAUDE.md
     rule = _rule(address)
     return rule is None or rule.cls is not SyncClass.SYNC or rule.executable
 

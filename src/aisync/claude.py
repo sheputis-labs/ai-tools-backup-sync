@@ -26,7 +26,8 @@ def inventory(machine: Machine) -> list[Item] | None:
     root = ADAPTER.folder(machine)
     if not root.is_dir():
         return None
-    items = {(i.path, i.key): i for i in walk_folder(ADAPTER, root)}
+    walked = (_portable_project(i, machine) for i in walk_folder(ADAPTER, root))
+    items = {(i.path, i.key): i for i in walked}
     if not machine.env.get("CLAUDE_CONFIG_DIR"):
         items |= _state_file(machine)
     state = root if machine.env.get("CLAUDE_CONFIG_DIR") else machine.home
@@ -49,6 +50,23 @@ def inventory(machine: Machine) -> list[Item] | None:
         for file in script_files(command, machine):
             _reference(items, machine, file, "scripts", executable=True)
     return sorted(items.values(), key=lambda i: (i.path, i.key))
+
+
+def project_folder(path: str, machine: Machine) -> str:
+    """The live folder for `projects/@home-x`."""
+    return path.replace("projects/@home", "projects/" + _project_name(machine), 1)
+
+
+def _project_name(machine: Machine) -> str:
+    """Claude Code names a project folder after its path, so the name holds the home path."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(machine.home))
+
+
+def _portable_project(item: Item, machine: Machine) -> Item:
+    start = "projects/" + _project_name(machine)
+    if item.path.startswith(start) and item.path[len(start) : len(start) + 1] in ("-", "/", ""):
+        return replace(item, path="projects/@home" + item.path[len(start) :])
+    return item
 
 
 def _data(file: Path) -> Mapping:

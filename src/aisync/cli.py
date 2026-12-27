@@ -3,17 +3,23 @@
 import argparse
 import json
 import sys
+from collections.abc import Iterator
+from pathlib import Path
 
 from . import __version__, secretcli
 from .analysis import Report, analyze
+from .archive import ArchiveError
+from .connect import Connector, InitStopped
 from .doctor import run_checks
 from .findings import SYSTEMS, Severity
+from .github import GitHubError
 from .inventory import TOOLS, collect
 from .layers import LayerError
 from .machine import Machine
 from .markers import SHORTEST
 from .model import Item, SyncClass
-from .repository import RepositoryError
+from .private import write_private
+from .repository import Repository, RepositoryError
 from .resolve import resolve
 from .secretcli import NoTerminal
 from .secretstore import SecretStore, SecretStoreError, system_keychain
@@ -35,6 +41,9 @@ ERRORS = (
     StateError,
     SnapshotError,
     LayerError,
+    GitHubError,
+    InitStopped,
+    ArchiveError,
 )
 
 
@@ -81,6 +90,25 @@ def _parser() -> argparse.ArgumentParser:
         command.set_defaults(action=name)
         command.add_argument("--dry-run", action="store_true", help="stop after the plan")
         command.add_argument("--yes", action="store_true", help="accept the plan, but not code")
+        if name == "pull":
+            command.add_argument("--only", action="append", default=[], metavar="ITEM")
+    init = add("init", run_init, "create or connect the configuration repository")
+    init.add_argument("--private", action="store_true", help="the second one, for account items")
+    init.add_argument("--read-only", metavar="URL", help="connect without a GitHub account")
+    opt_in = add("opt-in", run_opt_in, "send one account item to the private repository")
+    opt_in.add_argument("item", help='for example "claude/agent-memory/NAME"')
+    opt_in.add_argument("--role", default="", help="only machines with this role get the item")
+    role = add("role", run_role, "show the roles of this machine, or add one")
+    role.add_argument("name", nargs="?", default="")
+    export = add("export", run_export, "write the configuration to an archive file")
+    export.add_argument("file")
+    export.add_argument("--full", action="store_true", help="add account items, and encrypt")
+    export.add_argument("--with-secrets", action="store_true", help="add an encrypted vault")
+    restore = add("restore", run_restore, "bring items from an archive file to this machine")
+    restore.add_argument("file")
+    restore.add_argument("--only", action="append", default=[], metavar="ITEM")
+    restore.add_argument("--dry-run", action="store_true", help="stop after the plan")
+    restore.add_argument("--yes", action="store_true", help="accept the plan, but not code")
     add("undo", lambda args: 1 if _engine().undo() else 0, "bring back the files of the last pull")
     add("resolve", run_resolve, "decide each open finding and undecided item")
     classify = add("classify", run_classify, "set the class of one item")
@@ -93,27 +121,141 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _engine() -> Engine:
+def _engine(private: bool = False, run: str = "") -> Engine:
     machine = Machine.current()
     store = Store.open(machine)
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
-    return Engine(machine, store, _secret_store(store), interactive)
+    options = {"run": run} if run else {}
+    return Engine(machine, store, _secret_store(store), interactive, private=private, **options)
+
+
+def _engines() -> Iterator[Engine]:
+    """The portable repository comes first, because it holds the shared rules."""
+    first = _engine()
+    yield first
+    if "private" in first.store.connections:
+        yield _engine(private=True, run=first.run)
+
+
+def _title(engine: Engine) -> None:
+    if engine.private:
+        print("\nPrivate repository")
 
 
 def show_status(_: argparse.Namespace) -> int:
-    _engine().status()
+    for engine in _engines():
+        _title(engine)
+        engine.status()
     return 0
 
 
 def show_diff(args: argparse.Namespace) -> int:
-    if not _engine().diff(args.item):
+    if not any([engine.diff(args.item) for engine in _engines()]):
         print("No difference.")
     return 0
 
 
 def run_sync(args: argparse.Namespace) -> int:
-    result = getattr(_engine(), args.action)(yes=args.yes, dry_run=args.dry_run)
+    left = 0
+    for engine in _engines():
+        _title(engine)
+        if args.action == "pull":
+            result = engine.pull(yes=args.yes, dry_run=args.dry_run, only=args.only)
+        else:
+            result = engine.push(yes=args.yes, dry_run=args.dry_run)
+        left += len(result.left)
+    return 1 if left else 0
+
+
+def run_init(args: argparse.Namespace) -> int:
+    _terminal("init")
+    machine = Machine.current()
+    store = Store.open(machine)
+    connector = Connector(machine, store)
+    if args.read_only:
+        connector.read_only(args.read_only)
+        print("Connected. This machine can only pull.")
+        return 0
+    kind = "private" if args.private else "portable"
+    connection = connector.init(kind)
+    print(f"Connected to {connection.name}.")
+    if args.private:
+        _ask_roles(store)
+    print("Next: aisync check, then aisync push or aisync pull")
+    return 0
+
+
+def _ask_roles(store: Store) -> None:
+    """A role selects the account items that a machine gets."""
+    repository = Repository(store.private)
+    rules = repository.tree(repository.remote_head).get("aisync.toml", b"")
+    known = store.join(store.opted, b"", rules).roles
+    if not known:
+        return
+    print(f"The private repository has items for these roles: {', '.join(known)}")
+    for role in input("Roles of this machine, with commas (empty for none): ").split(","):
+        if role.strip():
+            store.add_role(role.strip())
+    store.save()
+
+
+def run_opt_in(args: argparse.Namespace) -> int:
+    _terminal("opt-in")
+    machine = Machine.current()
+    store = Store.open(machine)
+    item = _find(machine, store, args.item)
+    role = args.role or input("Only machines with this role get the item. Role: ").strip()
+    trial = Store.open(machine)
+    trial.opt_in(item, role)  # an item that is not valid must not create a repository
+    if "private" not in store.connections:
+        print("Account items need a second private repository. It does not exist yet.")
+        Connector(machine, store).init("private")
+    store.opt_in(item, role)
+    store.save()
+    print(f"{item.place} goes to the private repository, for the role {role}.")
+    print("To send it, run: aisync push")
+    return 0
+
+
+def run_role(args: argparse.Namespace) -> int:
+    store = Store.open(Machine.current())
+    if args.name:
+        store.add_role(args.name)
+        store.save()
+    print("Roles of this machine: " + (", ".join(store.local.roles) or "none"))
+    return 0
+
+
+def run_export(args: argparse.Namespace) -> int:
+    file = Path(args.file)
+    if file.exists():
+        raise StoreError(f"{file} exists already")
+    content = _engine().export(full=args.full, with_secrets=args.with_secrets)
+    write_private(file, content)
+    print(f"{file}: {len(content)} bytes")
+    return 0
+
+
+def run_restore(args: argparse.Namespace) -> int:
+    try:
+        content = Path(args.file).read_bytes()
+    except OSError as error:
+        raise StoreError(f"cannot read {args.file}: {error.strerror}") from None
+    result = _engine().restore(content, yes=args.yes, dry_run=args.dry_run, only=args.only)
     return 1 if result.left else 0
+
+
+def _terminal(command: str) -> None:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise NoTerminal(f"{command} asks questions, so it needs a terminal")
+
+
+def _find(machine: Machine, store: Store, name: str) -> Item:
+    items = [i for group in collect(machine).values() for i in store.apply(group or [])]
+    item = next((i for i in items if i.place == name), None)
+    if item is None:
+        raise StoreError(f"no such item: {name}")
+    return item
 
 
 def doctor(_: argparse.Namespace) -> int:
@@ -160,6 +302,7 @@ def show_check(args: argparse.Namespace) -> int:
     else:
         folder = store.private / "machines"
         profiles = [Profile.load(f) for f in sorted(folder.glob("*.toml"))]
+        profiles = [p for p in profiles if p.id != store.machine_id]
         report = analyze(machine, store, SYSTEMS, profiles, known=known)
     if args.json:
         print(json.dumps(_report_data(report), indent=2))
@@ -235,10 +378,7 @@ def run_secrets(args: argparse.Namespace) -> int:
 def run_classify(args: argparse.Namespace) -> int:
     machine = Machine.current()
     store = Store.open(machine)
-    items = [i for group in collect(machine).values() for i in group or []]
-    item = next((i for i in items if i.place == args.item), None)
-    if item is None:
-        raise StoreError(f"no such item: {args.item}")
+    item = _find(machine, store, args.item)
     store.choose(item, SyncClass(args.cls))
     store.save()
     print(f"{item.place}: {args.cls}")

@@ -70,11 +70,26 @@ def seal(vault: Vault, password: str) -> bytes:
     return pyrage.passphrase.encrypt(text.encode(), password)
 
 
-def unseal(content: bytes, password: str) -> Vault:
+def decrypt(content: bytes, password: str) -> bytes:
     try:
-        text = pyrage.passphrase.decrypt(content, password)
+        return pyrage.passphrase.decrypt(content, password)
     except pyrage.DecryptError:
         raise WrongPassword from None
+
+
+def encrypt(content: bytes, password: str) -> bytes:
+    """Encrypt, and make sure that the password opens the result."""
+    problem = password_problem(password)
+    if problem:
+        raise VaultError(problem)
+    result = pyrage.passphrase.encrypt(content, password)
+    if decrypt(result, password) != content:
+        raise VaultError("the encrypted content does not return in the same form")
+    return result
+
+
+def unseal(content: bytes, password: str) -> Vault:
+    text = decrypt(content, password)
     try:
         data = json.loads(text)
         if data["format"] > FORMAT:
@@ -95,8 +110,7 @@ def save(file: Path, vault: Vault, password: str) -> None:
     write_private(file, content)
 
 
-def open_with_tries(file: Path, ask: Callable[[str], str]) -> tuple[Vault, str]:
-    content = file.read_bytes()
+def open_with_tries(content: bytes, ask: Callable[[str], str]) -> tuple[Vault, str]:
     for left in range(TRIES - 1, -1, -1):
         password = ask("Master Password: ")
         try:

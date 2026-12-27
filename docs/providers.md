@@ -6,13 +6,13 @@ This file lists each provider, harness, and app that `aisync` knows. For each on
 
 | Provider | Inventory | Analysis | Push, pull, and backup |
 |---|---|---|---|
-| Claude Code | Works | Works | Built and tested, but not connected to GitHub yet |
-| Herdr (terminal) | Works | Works | Built and tested, but not connected to GitHub yet |
-| Herdr app (desktop) | Works | Works | Built and tested, but not connected to GitHub yet |
+| Claude Code | Works | Works | Works, in an early version |
+| Herdr (terminal) | Works | Works | Works, in an early version |
+| Herdr app (desktop) | Works | Works | Works, in an early version |
 | Codex | Planned | Planned | Planned |
 | Cursor | Planned | Planned | Planned |
 
-Nothing leaves your machine today. The push stops until the check for a private repository exists (task group 8). "Syncs" means that the item is part of a push.
+Nothing leaves your machine before you run `aisync init` and `aisync push`. "Syncs" means that the item is part of a push.
 
 ## What the results mean
 
@@ -43,6 +43,44 @@ This applies to all three tools.
 - An item without a class, or with a local class, stays as it is on both sides.
 - A deletion spreads to your other machines. If a push deletes more than 5 items, the tool asks again. If the folder of a tool is missing, the tool deletes nothing.
 - Images and other binary files sync without a secret scan.
+
+## GitHub
+
+This applies to all three tools.
+
+- `aisync init` creates a private repository, or connects to one. If more than one GitHub account is signed in, it asks you to pick one.
+- The tool always uses the account that you picked, also if another account is active in `gh`.
+- Before each push, the tool asks GitHub if the repository is still private. If it is not private, or if GitHub does not answer, the push stops.
+- An internal repository of a company does not count as private.
+- The owner can be an organization. `aisync init` then shows how many members it has and what access they get.
+- `aisync init --read-only URL` connects with a deploy key. That machine can pull, but it cannot push.
+
+## The second repository, for private items
+
+This applies to all three tools. It is optional, and the tool asks before it creates it.
+
+| Content | When it goes to the second repository |
+|---|---|
+| One account item, for example a memory folder | After `aisync opt-in ITEM --role ROLE` |
+| Values of this machine | With each push, after you connect the second repository. They return only to the same machine |
+| Name, system, roles, and tool versions of each machine | With each push |
+| The encrypted vault | With each push, after `aisync secrets backup` |
+
+- Only machines with the role get an opted-in item. `aisync role NAME` gives a role to a machine.
+- To take an item back, run `aisync classify ITEM account`. The next push removes it from the repository, but the git history keeps it. Each machine keeps its files.
+- A single hook, a credential, and an item that aisync cannot read cannot be opted in.
+- The first repository never holds any of this content.
+
+## Archives
+
+This applies to all three tools. An archive needs no GitHub account.
+
+- `aisync export FILE` writes the items that sync. It holds the names of secrets, but no values.
+- `--with-secrets` adds the values in an encrypted vault.
+- `--full` adds account items and values of this machine, after a list and a question. The complete file is encrypted with your password. The public `age` program opens it too.
+- Credentials and state are never in an archive.
+- `aisync restore FILE` works like a pull, with the same questions and the same undo. `--only ITEM` restores one item.
+- If one file in the archive was changed, the restore stops and writes nothing.
 
 ## Key bindings
 

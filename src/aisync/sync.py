@@ -6,18 +6,24 @@ import os
 import shlex
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from . import secretcli
-from .analysis import Report, analyze
+from . import vault as vaults
+from .analysis import Report, analyze, tool_versions
+from .archive import VAULT, Archive, decrypt, is_encrypted, unpack
 from .checks import programs_of
+from .connect import SYNCED, check_repository
 from .content import Piece
 from .documents import parse
 from .findings import Finding, Severity
+from .github import GitHub
 from .inventory import collect
 from .live import (
     Local,
@@ -40,12 +46,13 @@ from .model import Item, SyncClass
 from .policy import label, unit_needs_approval, unit_of
 from .private import write_private
 from .remote import Remote
-from .repository import BehindError, Repository
-from .secrets import SHORTEST_ANYWHERE, Scanner
+from .repository import BehindError, Repository, Tree
+from .secrets import SHORTEST_ANYWHERE, Scanner, needed
 from .secretstore import SecretStore
+from .sides import FULL, IN_PRIVATE, Side, units
 from .snapshots import Snapshot, list_snapshots, top_values
 from .state import MISSING, Address, Blob, State, covers, equal, is_data
-from .store import Store
+from .store import Profile, Store, rules_kind
 from .variables import VariableError
 
 MOST_DELETIONS = 5
@@ -61,13 +68,6 @@ class Stopped(SyncError):
     """The user said no, or a question needs a terminal."""
 
 
-def no_push() -> None:
-    raise SyncError(
-        "a push needs a check that the repository is private. "
-        "This version does not have the check yet"
-    )
-
-
 @dataclass
 class View:
     """All sides at one moment."""
@@ -78,6 +78,7 @@ class View:
     base: State
     remote: Remote
     merged: Merged
+    side: Side
 
 
 @dataclass
@@ -95,12 +96,21 @@ class Engine:
     ask: Callable[[str], str] = input
     ask_hidden: Callable[[str], str] = secretcli.hidden
     say: Callable[[str], None] = print
-    guard: Callable[[], None] = no_push  # stops a push to a repository that is not private
+    guard: Callable[[bool], None] | None = None  # replaces the check on GitHub in tests
     scan: Scanner | None = None
+    private: bool = False  # the engine for the private repository
+    run: str = field(default_factory=lambda: uuid4().hex)  # joins the snapshots of one command
+    vault: bytes = b""  # the vault of an archive
 
     def __post_init__(self) -> None:
-        self.repository = Repository(self.store.portable)
-        self.synced_file = self.store.folder / "synced.json"
+        self.kind = "private" if self.private else "portable"
+        self.folder = self.store.private if self.private else self.store.portable
+        connection = self.store.connections.get(self.kind)
+        access = None
+        if connection and connection.account:
+            access = partial(GitHub(connection.account).git_environment, connection.url)
+        self.repository = Repository(self.folder, access)
+        self.synced_file = self.store.folder / SYNCED[self.kind]
         self.approved_file = self.store.folder / "approved.json"
         self.copies_file = self.store.folder / "copies.json"
         self.snapshots = self.store.folder / "snapshots"
@@ -121,6 +131,13 @@ class Engine:
         if not self.repository.connected:
             raise SyncError("no repository is connected to this machine")
 
+    def _check(self, *, writing: bool) -> None:
+        if self.guard:
+            self.guard(writing)
+        else:
+            connection = self.store.connections.get(self.kind)
+            check_repository(connection, writing=writing, say=self.say)
+
     def _base(self) -> State:
         if not self.synced_file.is_file():
             return State()
@@ -137,25 +154,59 @@ class Engine:
     def _rules(self) -> None:
         """Take the rules of the repository in memory. The file changes later."""
         head, remote = (self.repository.tree(c) for c in self._commits())
-        self.store.merge_shared(head.get(RULES, b""), remote.get(RULES, b""))
+        texts = head.get(RULES, b""), remote.get(RULES, b"")
+        if self.private:
+            self.store.opted = self.store.join(self.store.opted, *texts)
+        else:
+            self.store.shared = self.store.join(self.store.shared, *texts)
+
+    def _rules_text(self) -> bytes:
+        rules = self.store.opted if self.private else self.store.shared
+        return self.store.rules_text(rules, self.kind)
+
+    def _private_tree(self) -> Tree:
+        other = Repository(self.store.private)
+        return other.tree(other.remote_head) if other.connected else {}
 
     def _commits(self) -> tuple[str, str]:
         return self.repository.head, self.repository.remote_head
 
-    def view(self, *, keep: str, hold: Callable[[Finding], bool] = always_hold) -> View:
-        tree = {}
-        if self.repository.connected:
+    def view(
+        self,
+        *,
+        keep: str,
+        hold: Callable[[Finding], bool] = always_hold,
+        side: Side | None = None,
+        source: Tree | None = None,
+    ) -> View:
+        """`source` is the content of an archive, in place of the repository."""
+        tree = source or {}
+        if source is None and self.repository.connected:
             tree = self.repository.tree(self.repository.remote_head)
             self._rules()
+        side = side or Side.of(self.private, self.machine, self.store, self._private_tree())
         known = self.secrets.all()
-        report = analyze(self.machine, self.store, known=known, scan=self.scan)
+        report = analyze(
+            self.machine,
+            self.store,
+            known=known,
+            scan=self.scan,
+            mine=side.mine,
+            portable=not self.private,
+        )
         # The live value wins over the stored one.
         known |= {s.name: s.value for s in report.secrets}
         values = Values.of(self.machine, self.store, known)
-        remote = Remote(tree, self.machine, self.store)
-        base = self._base()
+        remote = Remote(tree, self.machine, self.store, side.layers(), side.place)
+        base = State() if source is not None else self._base()
         local = capture(
-            self.machine, self.store, report, values, hold=hold, known_flags=remote.state
+            self.machine,
+            self.store,
+            report,
+            values,
+            hold=hold,
+            known_flags=remote.state,
+            side=side,
         )
         links_from_copies(self.machine, local, self._json(self.copies_file), base)
         for tool in local.missing:
@@ -165,9 +216,14 @@ class Engine:
                 local.held[tool, ()] = "has no folder on this machine"
         for area in local.held:
             local.state.take(base, area)
-        return View(
-            report, values, local, base, remote, merge3(base, local.state, remote.state, keep=keep)
-        )
+        merged = merge3(base, local.state, remote.state, keep=keep)
+        for unit in side.orphans(remote.state) if source is None else ():
+            if keep == "local":
+                local.held[unit] = "is no longer opted in"
+            else:
+                merged.state.take(State(), unit)
+                merged.outgoing.append(unit)
+        return View(report, values, local, base, remote, merged, side)
 
     def _plan(self, title: str, before: State, after: State, units: Iterable[Address]) -> None:
         units = list(units)
@@ -195,6 +251,7 @@ class Engine:
         view = self.view(keep="local")
         if not self.repository.connected:
             self.say("No repository is connected. All items below exist only on this machine.")
+            self.say("To connect one, run: aisync init")
         else:
             time = self.repository.last_fetch
             self.say(f"Last fetch: {time:%Y-%m-%d %H:%M}" if time else "Last fetch: never")
@@ -206,14 +263,19 @@ class Engine:
             self.say("Conflicts:")
         for unit in units(c.address for c in merged.conflicts):
             self.say(f"  ! {label(unit)}")
-        report = view.report
-        self.say(
-            f"{len(report.undecided)} undecided, {len(report.local_only)} stay local and have "
-            f"no backup, {len(report.of(Severity.BLOCK))} blocked, "
-            f"{len(report.of(Severity.WARN))} warnings. Details: aisync check"
-        )
+        if not self.private:
+            self._counts(view.report)
         for address, reason in view.remote.refused:
             self.say(f"  refused from the repository: {label(address)}, {reason}")
+
+    def _counts(self, report: Report) -> None:
+        backed_up = "private" in self.store.connections
+        local = [i for i in report.local_only if not (backed_up and i.cls is SyncClass.MACHINE)]
+        self.say(
+            f"{len(report.undecided)} undecided, {len(report.of(Severity.BLOCK))} blocked, "
+            f"{len(report.of(Severity.WARN))} warnings. Details: aisync check"
+        )
+        self.say(f"{len(local)} items stay local and have no backup. List: aisync inventory")
 
     def diff(self, name: str = "") -> bool:
         view = self.view(keep="local")
@@ -263,42 +325,176 @@ class Engine:
 
     # Pull.
 
-    def pull(self, *, yes: bool = False, dry_run: bool = False) -> Result:
+    def pull(self, *, yes: bool = False, dry_run: bool = False, only: Sequence[str] = ()) -> Result:
         self._connected()
         with self.lock():
+            self._check(writing=False)
             self.repository.fetch()
+            vault = self._join_vault() if self.private and not dry_run else None
             self._ask_variables(dry_run)
             view = self.view(keep="local")
-            result = Result()
-            target, base = view.merged.state, view.remote.state.clone()
-            wanted = units(view.merged.incoming)
-            for unit in list(wanted):
-                reason = view.local.reason(unit) or self._not_installed(unit)
-                if reason:
-                    wanted.remove(unit)
-                    self._leave(result, view, target, base, unit, reason)
-            conflicts = view.merged.conflicts
-            self._plan("Changes on this machine:", view.local.state, target, wanted)
-            for conflict in conflicts:
-                self.say(f"  ! {label(conflict.address)}: changed on both sides")
-            self._programs(view, target, wanted)
+            result, base = self._apply(view, yes, dry_run, only)
             if dry_run:
                 return result
-            if wanted or conflicts:
-                self._confirm("Apply this plan?", yes)
-            for conflict in conflicts:
-                self._resolve(conflict, view, result, target, base, wanted)
-            self._get_secrets(view, target, wanted)
-            for unit in list(wanted):
-                reason = self._unready(view, target, unit) or self._refused(view, target, unit)
-                if reason:
-                    wanted.remove(unit)
-                    self._leave(result, view, target, base, unit, reason)
-            self._write(view, target, base, wanted, result)
             write_private(self.synced_file, base.dump())
+            # The vault goes first. After a stop here, an old vault must not look like a change.
+            if vault:
+                write_private(self.folder / VAULT, vault)
             self.repository.advance()
+            if vault:
+                write_private(self.folder / VAULT, vault)  # git wrote its own version
             self.store.save()
             self._report(result)
+            return result
+
+    def _apply(
+        self, view: View, yes: bool, dry_run: bool, only: Sequence[str]
+    ) -> tuple[Result, State]:
+        """Bring the remote side to this machine. Returns the new last synced version."""
+        result = Result()
+        target, base = view.merged.state, view.remote.state.clone()
+        wanted = units(view.merged.incoming)
+        for unit in list(wanted):
+            chosen = _selected(unit, only)
+            reason = view.local.reason(unit) or self._not_installed(unit) if chosen else ""
+            if reason or not chosen:
+                wanted.remove(unit)
+                self._leave(result, view, target, base, unit, reason)
+        conflicts = []
+        for conflict in view.merged.conflicts:
+            if _selected(unit_of(conflict.address), only):
+                conflicts.append(conflict)
+            else:
+                base.take(view.base, conflict.address)
+        self._plan("Changes on this machine:", view.local.state, target, wanted)
+        for conflict in conflicts:
+            self.say(f"  ! {label(conflict.address)}: changed on both sides")
+        self._programs(view, target, wanted)
+        if dry_run:
+            return result, base
+        if wanted or conflicts:
+            self._confirm("Apply this plan?", yes)
+        self._same_answer = ""
+        for conflict in conflicts:
+            self._resolve(conflict, view, result, target, base, wanted)
+        self._get_secrets(view, target, wanted)
+        for unit in list(wanted):
+            reason = self._unready(view, target, unit) or self._refused(view, target, unit)
+            if reason:
+                wanted.remove(unit)
+                self._leave(result, view, target, base, unit, reason)
+        self._write(view, target, base, wanted, result)
+        return result, base
+
+    def _join_vault(self) -> bytes | None:
+        """The vault after a pull. Two changed vaults merge by name, with both passwords."""
+        file = self.folder / VAULT
+        here = file.read_bytes() if file.is_file() else None
+        before, there = (self.repository.tree(c).get(VAULT) for c in self._commits())
+        if here is None or here == before:
+            return there
+        if there in (before, here, None):
+            return here
+        if not self.interactive:
+            raise SyncError("the vault changed on two machines. Pull in a terminal")
+        self.say("The vault changed on two machines. First, open the vault of this machine.")
+        first, password = vaults.open_with_tries(here, self.ask_hidden)
+        self.say("Now open the vault of the repository.")
+        second, _ = vaults.open_with_tries(there, self.ask_hidden)
+        joined = vaults.merge(first, second, secretcli.choose_entry(self.ask, self.say))
+        self.say("The vault has the Master Password of this machine now.")
+        return vaults.seal(joined, password)
+
+    # Archive.
+
+    def export(self, *, full: bool = False, with_secrets: bool = False) -> bytes:
+        """The portable form as one file. This needs no network and no repository."""
+        levels = {Severity.BLOCK} if self.interactive else {Severity.BLOCK, Severity.WARN}
+
+        def hold(finding: Finding) -> bool:
+            return finding.severity in levels
+
+        view = self.view(keep="local", hold=hold)
+        views = [view]
+        if full:
+            other = replace(self, private=True)
+            side = replace(view.side, private=True, full=True)
+            views.append(other.view(keep="local", hold=hold, side=side, source={}))
+        for each in views:
+            if each.report.scan_error:
+                raise SyncError(f"the secret scan is not complete: {each.report.scan_error}")
+            for area, reason in each.local.held.items():
+                if reason not in _QUIET and not (full and each is view and reason in _LOCAL):
+                    self.say(f"  not in the archive: {label(area)}: {reason}")
+        archive = Archive(self.machine.os, tool_versions(self.machine.which))
+        archive.portable = view.remote.update(view.merged.state)
+        archive.portable[RULES] = self.store.rules_text(self.store.shared)
+        self._last_check({}, archive.portable, view.values)
+        if full:
+            found = units(views[1].merged.state.leaves())
+            self._plan(
+                "Items of an account or of this machine:", State(), views[1].merged.state, found
+            )
+            if not self.interactive or not self._agrees("Add these items to the archive?"):
+                raise Stopped("nothing was written")
+            archive.account = views[1].remote.update(views[1].merged.state)
+            self._last_check({}, archive.account, views[1].values)
+        texts = [
+            c.decode("utf-8", "ignore")
+            for t in (archive.portable, archive.account)
+            for c in t.values()
+        ]
+        archive.secrets = sorted(set().union(*(needed(t) for t in texts)))
+        password = ""
+        if full or with_secrets:
+            if not self.interactive:
+                raise Stopped("a password needs a terminal")
+            self.say("The archive needs a password. Nobody can recover it.")
+            password = secretcli.new_password(self.ask_hidden, self.ask, self.say)
+        if with_secrets:
+            stored = {k: v for each in views for k, v in each.values.secrets.items()}
+            found = {n: stored[n] for n in archive.secrets if n in stored}
+            archive.vault = vaults.seal(vaults.update({}, found, self.secrets.purposes), password)
+        elif archive.secrets:
+            self.say(f"The archive holds no values for: {', '.join(archive.secrets)}")
+        content = archive.pack()
+        return vaults.encrypt(content, password) if full else content
+
+    def restore(
+        self, content: bytes, *, yes: bool = False, dry_run: bool = False, only: Sequence[str] = ()
+    ) -> Result:
+        """Like a pull, but from an archive. Local content stays until the user answers."""
+        with self.lock():
+            if is_encrypted(content):
+                content = decrypt(content, self.ask_hidden)
+            archive = unpack(content)
+            self.vault = archive.vault
+            rules = archive.portable.pop(RULES, b"")
+            if rules_kind(rules) != "portable":
+                raise SyncError("this archive holds a private repository")
+            self.store.shared = self.store.join(self.store.shared, b"", rules)
+            self._ask_variables(dry_run, joined=True)
+            result = Result()
+            areas = []
+            if archive.account:
+                remote = Remote(archive.account, self.machine, self.store, [FULL])
+                areas = units(remote.state.leaves())
+            for private, tree in ((False, archive.portable), (True, archive.account)):
+                if not tree:
+                    continue
+                engine = replace(self, private=private)
+                side = Side.of(private, self.machine, self.store, self._private_tree())
+                side.full = private
+                side.machine_areas = [*side.machine_areas, *areas]
+                if private:
+                    self.say("Items of an account or of one machine:")
+                view = engine.view(keep="local", side=side, source=tree)
+                part, _ = engine._apply(view, yes, dry_run, only)
+                result.written += part.written
+                result.left |= part.left
+            if not dry_run:
+                self.store.save()
+                self._report(result)
             return result
 
     def _leave(self, result, view: View, target: State, base: State, unit: Address, reason) -> None:
@@ -319,8 +515,9 @@ class Engine:
         missing = {name for name, items in collect(self.machine).items() if items is None}
         return {name for name in missing if self.machine.which(name) is None}
 
-    def _ask_variables(self, dry_run: bool) -> None:
-        self._rules()
+    def _ask_variables(self, dry_run: bool, *, joined: bool = False) -> None:
+        if not joined:
+            self._rules()
         known = self.store.variables()
         for name in [n for n, value in known.items() if not value]:
             if not self.interactive or dry_run:
@@ -340,7 +537,7 @@ class Engine:
             for name in sorted(unknown_values(target, unit, view.values)[0]):
                 need.setdefault(name, []).append(label(unit))
         if need and self.interactive:
-            secretcli.fill(self.store, self.secrets, self.ask_hidden, self.say, need)
+            secretcli.fill(self.store, self.secrets, self.ask_hidden, self.say, need, self.vault)
             view.values.secrets = self.secrets.all() | dict(view.values.secrets)
 
     def _unready(self, view: View, target: State, unit: Address) -> str:
@@ -392,9 +589,12 @@ class Engine:
             "s  decide later",
         ):
             self.say(f"    {text}")
-        answer = ""
-        while answer not in ("l", "r", "e", "s"):
+        self.say("    ll or rr  the same answer for all that remain")
+        answer = self._same_answer
+        while answer not in ("l", "r", "e", "s", "ll", "rr"):
             answer = self.ask("  > ").strip().lower()
+        if answer in ("ll", "rr"):
+            answer = self._same_answer = answer[0]
         value = conflict.remote if answer == "r" else None
         if answer == "e":
             value = self._edit(conflict)
@@ -443,8 +643,10 @@ class Engine:
                 files.setdefault(file, []).append((file, unit[1]))
         if not files:
             return
+        # An empty copy means that there was no record.
         synced = self.synced_file.read_bytes() if self.synced_file.is_file() else b""
-        snapshot = Snapshot.begin(self.snapshots, {"synced.json": synced} if synced else {})
+        files_before = {self.synced_file.name: synced, "run": self.run.encode()}
+        snapshot = Snapshot.begin(self.snapshots, files_before)
         copies = self._json(self.copies_file)
         writer = Writer(self.machine, view.local, target, view.values)
         # A setting can name a script, so files come first. Deletions come last.
@@ -500,7 +702,7 @@ class Engine:
         self._connected()
         with self.lock():
             if not dry_run:
-                self.guard()
+                self._check(writing=True)
             self.repository.fetch()
             if self.repository.head != self.repository.remote_head:
                 raise BehindError
@@ -520,8 +722,8 @@ class Engine:
             warnings = view.report.of(Severity.WARN)
             if self.interactive and warnings:
                 self.say(f"{len(warnings)} warnings. Details: aisync check")
-            old_tree = dict(view.remote.tree)
-            if not changed and old_tree.get(RULES, b"") == self.store.shared_text():
+            extras = self._extras()
+            if not changed and all(view.remote.tree.get(n) == c for n, c in extras.items()):
                 self.say("Nothing to push.")
                 return result
             deleted = [u for u in changed if not any(True for _ in view.merged.state.under(u))]
@@ -532,26 +734,41 @@ class Engine:
                 if not self.interactive or not self._agrees("Is this correct?"):
                     raise Stopped("nothing changed, because the push deletes many items")
             self._confirm("Push this plan?", yes)
-            self._publish(view, changed)
+            self._publish(view, changed, extras)
             result.written = changed
             self.say(f"{len(changed)} changes pushed.")
             return result
 
-    def _publish(self, view: View, changed: list[Address]) -> None:
+    def _extras(self) -> Tree:
+        """Files of aisync itself in the repository."""
+        extras = {RULES: self._rules_text()}
+        if self.private:
+            tools = tool_versions(self.machine.which)
+            profile = Profile(
+                self.store.machine_id, self.machine.os, tuple(self.store.local.roles), tools
+            )
+            extras[f"machines/{profile.id}.toml"] = profile.text()
+            if (self.folder / VAULT).is_file():
+                extras[VAULT] = (self.folder / VAULT).read_bytes()
+        return extras
+
+    def _publish(self, view: View, changed: list[Address], extras: Tree) -> None:
         old_tree = dict(view.remote.tree)
         tree = view.remote.update(view.merged.state)
-        tree[RULES] = self.store.shared_text()
+        # A deleted binding can change a key map, so the rules come after the update.
+        tree |= extras | {RULES: self._rules_text()}
         self._last_check(old_tree, tree, view.values)
         for secret in view.report.secrets:
             if self.secrets.get(secret.name) != secret.value:
                 self.secrets.put(secret.name, secret.value, secret.purpose)
         self.store.save()
-        rules = self.store.shared_text()
         try:
             self.repository.publish(tree, f"Update {len(changed)} items")
         finally:
             # The clone can go back to the last fetch, but the rules of the user stay.
-            write_private(self.store.portable / RULES, rules)
+            write_private(self.folder / RULES, tree[RULES])
+            if VAULT in extras:
+                write_private(self.folder / VAULT, extras[VAULT])
         base = view.merged.state
         for address in (*view.merged.incoming, *(c.address for c in view.merged.conflicts)):
             base.take(view.base, address)
@@ -573,32 +790,40 @@ class Engine:
     # Undo.
 
     def undo(self) -> list[str]:
+        """One command can write two snapshots, one for each repository."""
         with self.lock():
-            found = list_snapshots(self.snapshots)
+            found = [Snapshot.load(f) for f in reversed(list_snapshots(self.snapshots))]
             if not found:
                 raise SyncError("there is no snapshot")
-            snapshot = Snapshot.load(found[-1])
+            run = found[0].file("run")
+            found = [s for s in found if s is found[0] or (run and s.file("run") == run)]
             self.say("This brings back the files from before the last write:")
-            for entry in snapshot.entries:
+            for entry in (e for s in found for e in s.entries):
                 self.say(f"  {entry['path']}")
             self._confirm("Bring them back?", False)
-            kept = []
-            for entry in reversed(list(snapshot.entries)):
-                if self._restore(snapshot, entry):
-                    snapshot.drop(entry)
-                else:
-                    kept.append(entry["path"])
+            kept = [path for snapshot in found for path in self._undo_one(snapshot)]
             if kept:
                 self.say("Not changed: " + ", ".join(kept))
-                return kept
-            synced = snapshot.file("synced.json")
-            if synced is None:
-                self.synced_file.unlink(missing_ok=True)
             else:
-                write_private(self.synced_file, synced)
-            snapshot.remove()
-            self.say("Done. The next pull offers the same changes again.")
+                self.say("Done. The next pull offers the same changes again.")
             return kept
+
+    def _undo_one(self, snapshot: Snapshot) -> list[str]:
+        kept = []
+        for entry in reversed(list(snapshot.entries)):
+            if self._restore(snapshot, entry):
+                snapshot.drop(entry)
+            else:
+                kept.append(entry["path"])
+        if not kept:
+            for name in SYNCED.values():
+                synced = snapshot.file(name)
+                if synced:
+                    write_private(self.store.folder / name, synced)
+                elif synced == b"":
+                    (self.store.folder / name).unlink(missing_ok=True)
+            snapshot.remove()
+        return kept
 
     def _restore(self, snapshot: Snapshot, entry: dict) -> bool:
         path = Path(entry["path"])
@@ -643,15 +868,19 @@ class Engine:
         return True
 
 
+_LOCAL = {"stays local on this machine", IN_PRIVATE}
 _QUIET = {
+    IN_PRIVATE,
     "stays local on this machine",
     "never syncs from this machine",
     "is installed by its own program",
 }
 
 
-def units(addresses: Iterable[Address]) -> list[Address]:
-    return list(dict.fromkeys(unit_of(a) for a in addresses))
+def _selected(unit: Address, only: Sequence[str]) -> bool:
+    name = label(unit)
+    starts = (part + end for part in only for end in ("/", " > "))
+    return not only or name in only or name.startswith(tuple(starts))
 
 
 def view_addresses(merged: Merged, file: str, wanted: Iterable[Address]) -> Iterator[Address]:
