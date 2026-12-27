@@ -7,7 +7,7 @@ import keyring
 import pytest
 from keyring.backends import fail
 
-from aisync import visibility
+from aisync import terminal, visibility
 from aisync.herdr import fnv1a
 from aisync.machine import Machine
 
@@ -26,6 +26,13 @@ SECRETS = [
 def no_real_keychain():
     """No test can read or change the keychain of the developer."""
     keyring.set_keyring(fail.Keyring())
+
+
+@pytest.fixture(autouse=True)
+def no_agent(monkeypatch):
+    """The tests also run in a session of an agent."""
+    for name in terminal.AGENTS:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

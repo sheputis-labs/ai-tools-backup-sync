@@ -17,6 +17,7 @@ from .programs import required
 
 Tree = dict[str, bytes]
 BRANCH = "main"
+FETCHED = ".git/aisync-fetched"  # git changes its own file also if a fetch fails
 REMOTE = f"refs/remotes/origin/{BRANCH}"
 _SAFE = (
     f"core.hooksPath={os.devnull}",
@@ -46,6 +47,7 @@ class Repository:
     def __init__(self, folder: Path, access: Callable[[], dict[str, str]] | None = None):
         self.folder = folder
         self.access = access  # gives git the credential for a transfer
+        self.limit = 120  # seconds for one git command
 
     @property
     def connected(self) -> bool:
@@ -67,7 +69,7 @@ class Repository:
         try:
             return subprocess.run(
                 command, cwd=self.folder, env=env, input=data, capture_output=True,
-                timeout=120, check=False,
+                timeout=self.limit, check=False,
             )  # fmt: skip
         except subprocess.TimeoutExpired:
             raise RepositoryError(f"git {args[0]} did not finish") from None
@@ -98,8 +100,10 @@ class Repository:
     def fetch(self) -> None:
         result = self._run("fetch", "--no-tags", "origin", f"refs/heads/{BRANCH}:{REMOTE}")
         if result.returncode == 0:
+            (self.folder / FETCHED).touch()
             return
         if b"couldn't find remote ref" in result.stderr and not self.remote_head:
+            (self.folder / FETCHED).touch()
             return  # a new repository without a commit
         if b"non-fast-forward" in result.stderr:
             raise RepositoryError("the history of the repository was changed. Nothing was written")
@@ -108,7 +112,7 @@ class Repository:
     @property
     def last_fetch(self) -> datetime | None:
         try:
-            return datetime.fromtimestamp((self.folder / ".git/FETCH_HEAD").stat().st_mtime)
+            return datetime.fromtimestamp((self.folder / FETCHED).stat().st_mtime)
         except OSError:
             return None
 
@@ -156,6 +160,7 @@ class Repository:
                     raise BehindError
                 raise RepositoryError(f"git push failed: {_reason(result.stderr)}")
             self.git("update-ref", REMOTE, "HEAD")
+            (self.folder / FETCHED).touch()
         except BaseException:
             self._go_back()
             raise

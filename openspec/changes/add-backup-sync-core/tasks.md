@@ -87,9 +87,9 @@
 
 ## 11. Plugin
 
-- [ ] 11.1 Write the plugin manifest and the four skills
-- [ ] 11.2 Write the session start notice with a background fetch
-- [ ] 11.3 Test that the plugin run cannot approve code or ask for a secret
+- [x] 11.1 Write the plugin manifest and the four skills
+- [x] 11.2 Write the session start notice with a background fetch
+- [x] 11.3 Test that the plugin run cannot approve code or ask for a secret
 
 ## 12. Trial and documentation
 

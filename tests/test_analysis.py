@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 from conftest import SECRETS, write
 
-from aisync import cli
+from aisync import cli, terminal
 from aisync.analysis import analyze
 from aisync.checks import older
 from aisync.documents import load
@@ -257,6 +257,8 @@ def test_resolve_can_limit_the_systems_and_stop(mac):
 
 def test_classify_command(mac, monkeypatch, capsys):
     monkeypatch.setattr(Machine, "current", lambda: mac)
+    assert cli.main(["classify", "claude/settings.json > newKey", "sync"]) == 2
+    monkeypatch.setattr(terminal, "attended", lambda: True)
     assert cli.main(["classify", "claude/settings.json > newKey", "sync"]) == 0
     assert cli.main(["classify", "claude/.credentials.json", "sync"]) == 2
     assert "credentials" in capsys.readouterr().err
@@ -285,6 +287,7 @@ def test_systems_are_the_default():
 
 def test_marker_command(mac, monkeypatch, capsys):
     monkeypatch.setattr(Machine, "current", lambda: mac)
+    monkeypatch.setattr(terminal, "attended", lambda: True)
     for term, code in (("Initech", 0), ("initech", 0), ("ab", 2)):
         monkeypatch.setattr("builtins.input", lambda prompt, term=term: term)
         assert cli.main(["marker"]) == code

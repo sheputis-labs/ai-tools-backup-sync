@@ -4,11 +4,12 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
-from . import __version__, secretcli
+from . import __version__, notice, secretcli, terminal
 from .analysis import Report, analyze
 from .archive import ArchiveError
 from .claude import marketplaces
@@ -27,13 +28,13 @@ from .private import write_private
 from .removal import Removal
 from .repository import Repository, RepositoryError
 from .resolve import resolve
-from .secretcli import NoTerminal
 from .secretstore import SecretStore, SecretStoreError, system_keychain
 from .setup import Setup, Source, groups
 from .snapshots import SnapshotError
 from .state import StateError
 from .store import Store, StoreError, state_folder
 from .sync import Engine, SyncError, clean
+from .terminal import NoTerminal
 from .variables import VariableError
 from .vault import VaultError
 from .visibility import PublicList, address
@@ -93,7 +94,10 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--target", choices=(*SYSTEMS, "wsl"), help="check one operating system")
     for command in (inventory, check):
         command.add_argument("--json", action="store_true", help="print JSON")
-    add("status", show_status, "show local, remote, and conflicting changes")
+    status = add("status", show_status, "show local, remote, and conflicting changes")
+    status.add_argument("--json", action="store_true", help="print JSON")
+    hook = add("notice", run_notice, "print the line that the plugin shows at a session start")
+    hook.add_argument("--fetch", action="store_true", help="get the state of the repository")
     diff = add("diff", show_diff, "show the changes in portable form")
     diff.add_argument("item", nargs="?", default="")
     for name, text in (
@@ -160,9 +164,9 @@ def _ask_hosts(machine: Machine) -> None:
 def _engine(private: bool = False, run: str = "") -> Engine:
     machine = _machine()
     store = Store.open(machine)
-    interactive = sys.stdin.isatty() and sys.stdout.isatty()
     options = {"run": run} if run else {}
-    return Engine(machine, store, _secret_store(store), interactive, private=private, **options)
+    secrets, attended = _secret_store(store), terminal.attended()
+    return Engine(machine, store, secrets, attended, private=private, **options)
 
 
 def _engines() -> Iterator[Engine]:
@@ -178,10 +182,29 @@ def _title(engine: Engine) -> None:
         print("\nPrivate repository")
 
 
-def show_status(_: argparse.Namespace) -> int:
+def show_status(args: argparse.Namespace) -> int:
+    if args.json:
+        parts = [engine.summary() for engine in _engines()]
+        print(json.dumps({"version": 1, "repositories": parts}, indent=2, ensure_ascii=False))
+        return 0
     for engine in _engines():
         _title(engine)
         engine.status()
+    return 0
+
+
+def run_notice(args: argparse.Namespace) -> int:
+    """A problem here must not disturb the start of a session, so there is no error text."""
+    with suppress(Exception):
+        engines = list(_engines())
+        if args.fetch:
+            for engine in engines:
+                engine.fetch()
+        else:
+            if line := notice.text(engines):
+                print(json.dumps({"systemMessage": line}))
+            if any(notice.is_old(engine.repository) for engine in engines):
+                notice.fetch_later(engines[0].store.folder)
     return 0
 
 
@@ -228,20 +251,23 @@ def run_setup(args: argparse.Namespace) -> int:
 
 
 def run_remove(args: argparse.Namespace) -> int:
+    if terminal.agent():
+        # The earlier files can have fewer limits for the agent, and the secrets go too.
+        raise terminal.NoTerminal("run this command yourself in a terminal, not through an agent")
     return 1 if Removal(_engine()).run(yes=args.yes, keep_files=args.keep_files) else 0
 
 
 def run_init(args: argparse.Namespace) -> int:
     _terminal("init")
     machine = _machine()
-    store = Store.open(machine)
-    connector = Connector(machine, store)
-    if args.read_only:
-        connector.read_only(args.read_only)
-        print("Connected. This machine can only pull.")
-        return 0
-    kind = "private" if args.private else "portable"
-    connection = connector.init(kind)
+    with _engine().lock():
+        store = Store.open(machine)
+        connector = Connector(machine, store)
+        if args.read_only:
+            connector.read_only(args.read_only)
+            print("Connected. This machine can only pull.")
+            return 0
+        connection = connector.init("private" if args.private else "portable")
     print(f"Connected to {connection.name}.")
     if args.private:
         _ask_roles(store)
@@ -281,7 +307,8 @@ def run_opt_in(args: argparse.Namespace) -> int:
     trial.opt_in(item, role)  # an item that is not valid must not create a repository
     if "private" not in store.connections:
         print("Account items need a second private repository. It does not exist yet.")
-        Connector(machine, store).init("private")
+        with _engine().lock():
+            Connector(machine, Store.open(machine)).init("private")
     _change(lambda store: store.opt_in(item, role))
     print(f"{item.place} goes to the private repository, for the role {role}.")
     print("To send it, run: aisync push")
@@ -290,6 +317,7 @@ def run_opt_in(args: argparse.Namespace) -> int:
 
 def run_role(args: argparse.Namespace) -> int:
     if args.name:
+        terminal.require("a role brings private items to this machine")
         _change(lambda store: store.add_role(args.name))
     store = Store.open(_machine())
     print("Roles of this machine: " + (", ".join(store.local.roles) or "none"))
@@ -319,8 +347,7 @@ def run_restore(args: argparse.Namespace) -> int:
 
 
 def _terminal(command: str) -> None:
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise NoTerminal(f"{command} asks questions, so it needs a terminal")
+    terminal.require(f"{command} asks questions")
 
 
 def _find(machine: Machine, store: Store, name: str) -> Item:
@@ -413,9 +440,7 @@ def _print_report(report: Report) -> None:
 
 
 def run_resolve(_: argparse.Namespace) -> int:
-    if not sys.stdin.isatty():
-        print("aisync: resolve needs a terminal", file=sys.stderr)
-        return 2
+    _terminal("resolve")
     machine = _machine()
     _ask_hosts(machine)
     print()
@@ -441,7 +466,8 @@ def run_secrets(args: argparse.Namespace) -> int:
     secretcli.require_terminal()
     if args.action == "forget":
         with _engine().lock():
-            search = partial(secretcli.holders, machine, store)
+            search = partial(secretcli.holders, machine, Store.open(machine))
+            secrets.load()
             return secretcli.forget(secrets, args.name, places=search)
     if args.action == "fill":
         return 1 if secretcli.fill(store, secrets) else 0
@@ -460,14 +486,24 @@ def run_classify(args: argparse.Namespace) -> int:
     with _engine().lock():
         store = Store.open(machine)
         item = _find(machine, store, args.item)
-        store.choose(item, SyncClass(args.cls))
+        wanted = SyncClass(args.cls)
+        # Values of this machine go to the private repository, so this class counts too.
+        # The class also removes a limit, for example to the private repository or to a role.
+        limits = item.private or item.role or item.systems
+        if wanted in (SyncClass.SYNC, SyncClass.MACHINE) and (wanted is not item.cls or limits):
+            terminal.require("with this class, the item can leave this machine")
+        moves = item.private and wanted is SyncClass.SYNC
+        store.choose(item, wanted)
         store.save()
     print(f"{item.place}: {args.cls}")
+    if moves:
+        print("The next push sends it to the portable repository, and not to the private one.")
     return 0
 
 
 def run_marker(_: argparse.Namespace) -> int:
     """The term comes from a prompt, so that it does not stay in the shell history."""
+    _terminal("marker")
     term = input("Term, for example a client name: ").strip()
     if len(term) < SHORTEST:
         raise StoreError(f"a term needs at least {SHORTEST} characters")

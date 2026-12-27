@@ -172,7 +172,9 @@ Python 3.12 with uv. `tomlkit` keeps comments in TOML files, which matters for `
 
 ### 14. Plugin as a thin layer
 
-The CLI does all the work. The plugin adds skills for status, check, push, and pull, and one `SessionStart` hook. The hook compares local hashes and the last fetched state, starts a fetch in the background, and prints one line only if there is something to do. It never writes configuration. A new machine has no Claude Code plugin yet, so restore must work from the CLI alone.
+The CLI does all the work. The plugin adds skills for status, check, push, and pull, and one `SessionStart` hook. The hook compares local hashes and the last fetched state, starts a fetch in the background, and prints one line only if there is something to do. It never writes configuration. The hook is synchronous, because Claude Code does not show the message of an asynchronous hook to the user. The fetch takes the lock, and other commands wait for it for some seconds.
+
+The program itself refuses questions in a session of an agent, also if the agent gives it a terminal. The text of a skill alone is not enough for this. The program reads the variables that agents set for their commands. A new machine has no Claude Code plugin yet, so restore must work from the CLI alone.
 
 ### 15. Account items stay local by default
 
@@ -253,7 +255,7 @@ aisync init                 create or connect the repository, name this machine
 aisync setup <source>       set up a new machine, with --guest for a read-only machine
 aisync remove               bring back the files from before aisync, or --keep-files
 aisync inventory            list the items and their classes, with no values
-aisync status               show local, remote, and conflicting changes
+aisync status [--json]      show local, remote, and conflicting changes
 aisync check [--target X]   run the analysis only
 aisync resolve              decide each open finding and store the rule
 aisync classify ITEM CLASS  set the class of one item
@@ -261,6 +263,7 @@ aisync marker               add a term, for example a client name, that must not
 aisync opt-in ITEM          send one account item to the private repository
 aisync role [NAME]          show the roles of this machine, or add one
 aisync push | pull          sync one way, with a plan before each write
+aisync notice               print the line for the start of a session, for the plugin
 aisync diff [item]          show differences in portable form
 aisync undo                 bring back the files of the last pull or restore
 aisync export | restore     write or read an archive file

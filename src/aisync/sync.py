@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
@@ -89,6 +90,7 @@ NO_FOLDER = "has no folder on this machine. To bring it back, run: aisync pull"
 ADVICE = {"version"}
 RULES = "aisync.toml"
 LONGEST_DIFF = 80
+PATIENCE = 10  # seconds that a command waits for another run, for example a fetch
 
 
 class SyncError(RuntimeError):
@@ -163,12 +165,28 @@ class Engine:
     def lock(self) -> Iterator[None]:
         self.store.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (self.store.folder / "lock").open("a+b") as stream:
-            try:
-                _lock(stream)
-            except OSError:
-                raise SyncError("another run of aisync is active") from None
+            end = time.monotonic() + PATIENCE
+            while True:
+                try:
+                    _lock(stream)
+                    break
+                except OSError:
+                    if time.monotonic() > end:
+                        raise SyncError("another run of aisync is active") from None
+                    time.sleep(0.1)
+            self._refresh()
             self._recover()
             yield
+
+    def _refresh(self) -> None:
+        """Another run can end while this one waits. Its decisions count, for example that a file
+        stays on this machine."""
+        before = self.store.connections.get(self.kind)
+        self.store.refresh(self.machine)
+        if self.store.connections.get(self.kind) != before:
+            raise SyncError("another run of aisync changed the connection. Run the command again")
+        self.before.load()
+        self.secrets.load()
 
     def _connected(self) -> None:
         if self.store.guest:
@@ -357,16 +375,14 @@ class Engine:
             self.say("No repository is connected. All items below exist only on this machine.")
             self.say("To connect one, run: aisync init")
         else:
-            time = self.repository.last_fetch
-            self.say(f"Last fetch: {time:%Y-%m-%d %H:%M}" if time else "Last fetch: never")
-        merged = view.merged
-        incoming = [u for u in units(merged.incoming) if view.local.reason(u) is None]
-        if not self.store.guest:
-            self._plan("To push:", view.remote.state, merged.state, units(merged.outgoing))
-        self._plan("To pull:", view.local.state, merged.state, incoming)
-        if merged.conflicts:
+            last = self.repository.last_fetch
+            self.say(f"Last fetch: {last:%Y-%m-%d %H:%M}" if last else "Last fetch: never")
+        merged, changes = view.merged, self.changes(view)
+        self._plan("To push:", view.remote.state, merged.state, changes["push"])
+        self._plan("To pull:", view.local.state, merged.state, changes["pull"])
+        if changes["conflicts"]:
             self.say("Conflicts:")
-        for unit in units(c.address for c in merged.conflicts):
+        for unit in changes["conflicts"]:
             self.say(f"  ! {label(unit)}")
         if not self.private:
             self._counts(view.report)
@@ -379,6 +395,42 @@ class Engine:
         self._skipped(view)
         for address, reason in view.remote.refused:
             self.say(f"  refused from the repository: {label(address)}, {reason}")
+
+    def changes(self, view: View) -> dict[str, list[Address]]:
+        merged = view.merged
+        return {
+            "push": [] if self.store.guest else units(merged.outgoing),
+            "pull": [u for u in units(merged.incoming) if view.local.reason(u) is None],
+            "conflicts": units(c.address for c in merged.conflicts),
+        }
+
+    def summary(self) -> dict[str, Any]:
+        """The status for a program. It holds names and counts, and never a value."""
+        view = self.view(keep="local")
+        last, report = self.repository.last_fetch, view.report
+        result = {
+            "kind": self.kind,
+            "connected": self.repository.connected,
+            "guest": self.store.guest,
+            "last_fetch": last.astimezone().isoformat(timespec="seconds") if last else None,
+        }
+        for name, found in self.changes(view).items():
+            result[name] = [_printable(label(unit)) for unit in found]
+        if not self.private:
+            result |= {
+                "undecided": [_printable(item.place) for item in report.undecided],
+                "blocked": len(report.of(Severity.BLOCK)),
+                "warnings": len(report.of(Severity.WARN)),
+            }
+        return result
+
+    def fetch(self) -> None:
+        """Only for the notice. The lock keeps a pull or a push from a half-new state."""
+        if self.repository.connected and not self.store.guest:
+            with self.lock():
+                self._check(writing=False)
+                self.repository.limit = 30
+                self.repository.fetch()
 
     def _counts(self, report: Report) -> None:
         backed_up = "private" in self.store.connections

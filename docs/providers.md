@@ -129,6 +129,17 @@ This applies to Claude Code only. The tool reads these settings, and never chang
 - `aisync remove --keep-files` ends the sync and keeps all items.
 - The repository and your other machines do not change.
 
+## The plugin for Claude Code
+
+- The plugin only calls the `aisync` program. The program must be on the `PATH` of Claude Code. Without it, the session starts as usual, and the skills show how to install it.
+- At the start of a session, it compares your files with the state of the last fetch. It shows one line if items wait. This takes about one second and does not wait for the network.
+- If the last fetch is older than 15 minutes, a separate process gets the new state. The next session shows it.
+- If Claude Code or another agent starts `aisync`, the program asks no questions. So items with code, conflicts, and items with a missing secret stay as they are. The program finds out through the variables `CLAUDECODE` and `AI_AGENT`. An agent that sets neither one, and that gives the program a terminal, looks like a user.
+- This is a limit for an agent that follows its instructions. A program that runs as your user can always change your files.
+- An agent cannot give an item the class `sync` or `machine`, because the item can then leave this machine. It can give the class `account`. It also cannot add a role, or run `aisync remove`, because the earlier files can have fewer limits.
+- A session can start in a foreign project. The hook does not load code from that folder.
+- `/aisync:push` and `/aisync:pull` start only if you type them. They show the plan first.
+
 ## Archives
 
 This applies to all three tools. An archive needs no GitHub account.

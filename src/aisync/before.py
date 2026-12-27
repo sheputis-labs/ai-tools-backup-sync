@@ -22,11 +22,14 @@ FOLDER = "before"
 class Before:
     def __init__(self, folder: Path):
         self.folder = folder
+        self.load()
+
+    def load(self) -> None:
         self.files: dict[str, dict] = {}
         self.plugins: list[str] = []  # names that aisync added to settings.json
         self.markets: list[str] = []
         self._live: dict[str, dict | None] = {}  # tables just before a write
-        file = folder / "manifest.json"
+        file = self.folder / "manifest.json"
         if not file.is_file():
             return
         try:

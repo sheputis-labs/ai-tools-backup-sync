@@ -1,0 +1,14 @@
+{
+  "name": "ai-tools-backup-sync",
+  "description": "Back up and sync the configuration of AI coding tools between machines.",
+  "owner": {
+    "name": "sheputis-labs"
+  },
+  "plugins": [
+    {
+      "name": "aisync",
+      "source": "./plugin",
+      "description": "Show the sync state of your configuration, and start a check, a push, or a pull."
+    }
+  ]
+}
