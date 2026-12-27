@@ -5,6 +5,7 @@ import json
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from . import __version__, secretcli
@@ -13,6 +14,7 @@ from .archive import ArchiveError
 from .claude import marketplaces
 from .connect import GUEST, Connector, InitStopped
 from .doctor import run_checks
+from .documents import DocumentError
 from .findings import SYSTEMS, Severity
 from .github import GitHubError
 from .inventory import TOOLS, collect
@@ -37,6 +39,7 @@ from .vault import VaultError
 from .visibility import PublicList, address
 
 ERRORS = (
+    DocumentError,
     StoreError,
     VariableError,
     SecretStoreError,
@@ -438,7 +441,8 @@ def run_secrets(args: argparse.Namespace) -> int:
     secretcli.require_terminal()
     if args.action == "forget":
         with _engine().lock():
-            return secretcli.forget(secrets, args.name)
+            search = partial(secretcli.holders, machine, store)
+            return secretcli.forget(secrets, args.name, places=search)
     if args.action == "fill":
         return 1 if secretcli.fill(store, secrets) else 0
     if args.action == "change-password":

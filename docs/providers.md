@@ -56,7 +56,7 @@ This applies to all three tools.
 - If you delete the old copy of an item in the repository, the item on this machine stays, also if you sync it again later.
 - A pull never deletes a file outside the folder of a tool, and never the source folder of a plugin that you develop.
 - If a file is at the place of a new item, and the tool did not compare it, the pull leaves both as they are. This includes names that differ only in case. If another machine changed only the case of a name, the pull changes it here too.
-- A repository or an archive cannot write to places that hold credentials or that start programs, for example `~/.ssh`, `~/.zshrc`, or `~/Library/LaunchAgents`. A name such as `.credentials.json` or `id_ed25519` is closed in each folder. A script in `~/bin` or `~/.local/bin` can arrive after your approval, because a status line can live there.
+- A repository or an archive cannot write to places that hold credentials or that start programs, for example `~/.ssh`, `~/.zshrc`, or `~/Library/LaunchAgents`. Outside the folders of the tools, a name such as `.credentials.json` or `id_ed25519` is closed in each folder. A script in `~/bin` or `~/.local/bin` can arrive after your approval, because a status line can live there.
 - Images and sounds sync without a secret scan. Any other binary file gives a warning, because the tool cannot search it. Text that is not UTF-8 is searched, but its paths and secrets cannot change for another machine.
 - The markers also count in names of files, servers, and variables. If you accept a marker, only that line or name is accepted.
 - Before anything leaves the machine, a last check searches the final files and their names for stored secrets and markers.
@@ -122,6 +122,8 @@ This applies to Claude Code only. The tool reads these settings, and never chang
 - It removes the downloads and the data of plugins that aisync added. Plugins that you had before stay.
 - In `~/.claude.json`, it changes only the MCP servers. Claude Code changes this file all the time, so the rest stays as it is.
 - If you changed a file after its first write by aisync, the tool names the changed settings and asks what to do. This is also true if a later pull, setup, or undo wrote the file again. You can remove only what aisync wrote, bring back the earlier file, or keep the file. The question can also show the difference.
+- If you keep your later changes, your entries in lists stay, for example a permission rule or a hook, and the entries of aisync go. A status line, a server, or a hook that came with aisync goes completely, also if you changed one of its options. If you gave it another command, it stays.
+- If an update changed the name of a file from upper to lower case, or the other way, and you keep the new file, the earlier file does not come back.
 - If a file changes while the question is open, the tool leaves it as it is and says so.
 - If a step does not work, the state stays. An example is a secret in a keychain that the session cannot open, for example over SSH. You can run the command again.
 - `aisync remove --keep-files` ends the sync and keeps all items.
@@ -155,12 +157,12 @@ This applies to all three tools.
 
 - The repository gets a placeholder such as `${aisync:secret:NAME}`, and never the value. The value stays in the keychain of the machine. Without a keychain, it goes to a file that only you can read.
 - The tool looks at key names, MCP `env`, `headers`, arguments, and web addresses. It does this also in complete JSON and TOML files, for example in the `.mcp.json` of a plugin. It also runs `gitleaks` on all text. Without `gitleaks`, a push stops.
-- In a complete JSON or TOML file, for example of a skill, the name must be clear, such as `password`, or the value must look random. A name such as `tokenizer` is fine.
+- In a complete JSON or TOML file, for example of a skill, a value is a secret if it looks random, or if the name is clear, such as `password`, and the value is not made of plain words. A name such as `tokenizer` is fine.
 - In MCP `env`, plain words such as `us-east-1` or `production` are not secrets, unless the name says so. All other values get a placeholder.
 - No detection is complete. Read the plan of the first push.
 - A secret in plain text, for example in `CLAUDE.md`, stops the push until you decide.
 - A pull and a restore take missing values from the vault first, and then ask for the others with hidden input. You can skip a value. The items that need it then stay as they are.
-- `aisync secrets forget NAME` removes a stored value from this machine, for example a value that is no secret.
+- `aisync secrets forget NAME` removes a stored value from this machine, for example a value that is no secret. It first names the items that hold the value, because the next push can send them as plain text.
 - `aisync secrets fill` asks for the values that are still missing, also after a restore from an archive.
 - `aisync secrets backup` writes an encrypted vault for your private repository. Your Master Password opens it, and nobody can recover that password. The public `age` program opens the vault too.
 - Sign-in credentials never go to the repository or the vault.

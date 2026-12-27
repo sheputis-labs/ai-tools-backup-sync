@@ -15,9 +15,10 @@ from .claude import marketplaces
 from .connect import remove_folder
 from .documents import DocumentError, parse
 from .live import fingerprint_of, replace_file, still_there
+from .policy import folded
 from .secretcli import WANTED
 from .snapshots import SnapshotError, top_values
-from .state import MISSING, equal
+from .state import MISSING, copy, equal
 from .sync import LONGEST_DIFF, Engine, Stopped, SyncError, _printable
 
 STATE = (
@@ -85,8 +86,9 @@ class Removal:
         """Each file that aisync wrote and that is not in its first state."""
         result = []
         for name, entry in self.before.files.items():
-            path = Path(name)
-            edited = entry.get("edited", False)
+            path, edited = Path(name), entry.get("edited", False)
+            if entry["after"] is None and not edited and entry.get("writing") is None:
+                continue  # the write failed, or an undo took it back
             now = self.seen[name] = self._content(path, entry)
             if entry.get("names"):
                 was = self.before.values(entry, "old")
@@ -159,6 +161,10 @@ class Removal:
     def _bring_back(self, path: Path, entry: Mapping) -> None:
         if path.is_dir() and not path.is_symlink():
             raise IsADirectoryError(0, "a folder is at this place")
+        if self._newer(path):
+            self.say(f"  {path} does not come back, because your file has this name now, in")
+            self.say("  upper or lower case")
+            return
         if entry["kind"] == "file":
             content = self.before.content(f"{entry['number']}.old")
             if path.is_symlink():
@@ -171,6 +177,14 @@ class Removal:
         if entry["kind"] == "link":
             path.parent.mkdir(parents=True, exist_ok=True)
             path.symlink_to(entry["link"])
+
+    def _newer(self, path: Path) -> bool:
+        """True if the disk has this file under a name in another case."""
+        return os.path.lexists(path) and not still_there(path, self.machine.home)
+
+    def _others(self, path: Path) -> list[Path]:
+        names = (Path(n) for n in self.before.files)
+        return [n for n in names if str(n) != str(path) and folded(str(n)) == folded(str(path))]
 
     def _side(self, entry: Mapping, side: str) -> dict:
         """The content before aisync, or the last content from aisync, as a table."""
@@ -195,9 +209,8 @@ class Removal:
                 if name in old:
                     document.data[name] = old[name]
         else:
-            left = _take_back(document.data, written, old)
-            for name in left:
-                self.say(f"  {path}: {name} has your later value, so it stays")
+            for text in _take_back(document.data, written, old):
+                self.say(f"  {path}: {text}")
         if not document.data and entry["kind"] == "absent":
             path.unlink()
             return
@@ -211,11 +224,14 @@ class Removal:
         entry["format"] = "toml" if path.suffix == ".toml" else "json"
         sides = self._tables(path, entry)
         self.say(f"\n{path} holds changes that are not from aisync.")
+        renamed = any(map(self._newer, self._others(path)))
+        sides = None if renamed else sides  # the earlier values are under the other name
         if sides:
             names = list(_differences(sides[1], sides[0]))
             self.say("  Changed: " + ", ".join(names[:20]) + (" ..." if len(names) > 20 else ""))
             self.say("    m  remove what aisync wrote, and keep your later changes")
-        back = "delete the file" if entry["kind"] == "absent" else "bring back the earlier file"
+        absent = entry["kind"] == "absent" and not renamed
+        back = "delete the file" if absent else "bring back the earlier file"
         if entry.get("names"):
             back = "bring back the earlier values"
         self.say(f"    b  {back}, without your later changes")
@@ -339,26 +355,111 @@ class Removal:
             raise SyncError(f"{folder} holds other files, so the folder stays")
 
 
+# Without one of these keys, an entry has no meaning, for example a server without a command.
+_MAIN = ("command", "url", "source", "prompt")
+
+
 def _take_back(now: Any, written: Mapping, old: Mapping, path: tuple = ()) -> list[str]:
-    left: list[str] = []
+    """Take the values of aisync out of `now`. Returns a text for each later change."""
+    said: list[str] = []
     for name in dict.fromkeys((*written, *old)):
         ours, first = written.get(name, MISSING), old.get(name, MISSING)
-        value = now.get(name, MISSING)
+        value, place = now.get(name, MISSING), " > ".join((*path, name))
+        stays = f"{place} has your later value, so it stays"
         if equal(ours, first):
             continue
         if equal(value, ours):
-            if first is MISSING:
-                del now[name]
-            else:
-                now[name] = first
+            _set(now, name, first)
+        elif _main(ours) and equal(_main(value), _main(ours)) and not _main(first):
+            # For example a status line with another `padding`: nothing works without its command.
+            _set(now, name, first)
+            said.append(f"{place} came with aisync, so it goes, and your later change of it too")
         elif isinstance(value, Mapping) and isinstance(ours, Mapping):
+            if _main(ours) and not equal(_main(value), _main(ours)):
+                said.append(stays)  # with another command, all of it belongs to the user
+                continue
             below = first if isinstance(first, Mapping) else {}
-            left += _take_back(value, ours, below, (*path, name))
+            said += _take_back(value, ours, below, (*path, name))
             if not value and first is MISSING:
                 del now[name]
+        elif isinstance(value, list) and isinstance(ours, list) and not _main(now):
+            before = first if isinstance(first, list) else []
+            rest = _take_out(value, ours, before)
+            _set(now, name, rest if rest or first is not MISSING else MISSING)
+            if any(not _within(entry, before) for entry in rest):
+                said.append(f"{place} has later entries of you, so they stay")
         elif value is not MISSING:
-            left.append(" > ".join((*path, name)))
-    return left
+            said.append(stays)
+    return said
+
+
+def _set(table: Any, name: str, value: Any) -> None:
+    if value is MISSING:
+        table.pop(name, None)
+    else:
+        table[name] = value
+
+
+def _main(entry: Any) -> dict:
+    return {n: entry[n] for n in _MAIN if n in entry} if isinstance(entry, Mapping) else {}
+
+
+def _take_out(value: list, ours: list, first: list, back: list | None = None) -> list:
+    """A list without the entries that aisync added, and with the ones that it removed."""
+    result = []
+    for entry in value:
+        rest = entry
+        if not _within(entry, first):
+            rest = MISSING if _within(entry, ours) else _without(entry, ours, first)
+        if rest is not MISSING:
+            result.append(rest)
+    for entry in first if back is None else back:
+        if not _within(entry, ours) and not any(_alike(entry, e) for e in result):
+            result.append(entry)
+    return result
+
+
+def _without(entry: Any, ours: list, first: list) -> Any:
+    """An entry such as `{"matcher": "Bash", "hooks": [...]}` can hold hooks of both sides."""
+    if not isinstance(entry, Mapping):
+        return entry
+    if _main(entry):
+        came = any(equal(_main(entry), _main(e)) for e in ours)
+        return MISSING if came and not any(equal(_main(entry), _main(e)) for e in first) else entry
+    rest = copy(entry)
+    twin, below = (next((e for e in s if _same_frame(e, entry)), {}) for s in (ours, first))
+    parts = [n for n in entry if isinstance(entry[n], (list, Mapping))]
+    for name in parts:
+        if isinstance(entry[name], list):
+            lists = [[x for e in side for x in _list(e, name)] for side in (ours, first)]
+            rest[name] = _take_out(entry[name], *lists, back=_list(below, name) if twin else [])
+        elif twin:
+            sides = ({name: side[name]} if name in side else {} for side in (twin, below))
+            _take_back(rest, *sides)
+    gone = not equal(rest, entry) and not any(rest.get(n) for n in parts)
+    return MISSING if gone else rest
+
+
+def _list(entry: Any, name: str) -> list:
+    value = entry.get(name) if isinstance(entry, Mapping) else None
+    return value if isinstance(value, list) else []
+
+
+def _within(entry: Any, entries: list) -> bool:
+    return any(equal(entry, e) for e in entries)
+
+
+def _alike(one: Any, two: Any) -> bool:
+    same_main = bool(_main(one)) and equal(_main(one), _main(two))
+    return equal(one, two) or same_main or _same_frame(one, two)
+
+
+def _same_frame(one: Any, two: Any) -> bool:
+    """Two entries with the same plain values, and with lists or tables below the same names."""
+    if not (isinstance(one, Mapping) and isinstance(two, Mapping)):
+        return False
+    sides = [{n: isinstance(v, (list, Mapping)) or v for n, v in e.items()} for e in (one, two)]
+    return any(v is True for v in sides[0].values()) and equal(*sides)
 
 
 def _differences(old: Any, new: Any, path: tuple = ()) -> Iterator[str]:

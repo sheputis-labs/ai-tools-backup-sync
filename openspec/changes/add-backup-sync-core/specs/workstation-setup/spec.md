@@ -66,6 +66,14 @@ The user SHALL be able to limit a setup to groups: instructions, skills, plugins
 - **WHEN** the user changed `settings.json`, and a later setup, pull, or undo wrote the file again
 - **THEN** the change of the user still counts as a change, and the system asks
 
+#### Scenario: Later entries in a list
+- **WHEN** the user added an entry to a list that also holds entries from `aisync`, and keeps the later changes
+- **THEN** the entry of the user stays, and the entries from `aisync` go
+
+#### Scenario: Write that failed or that was undone
+- **WHEN** a first write failed, or `aisync undo` took it back, and the user changes the file before the next setup
+- **THEN** the removal brings back the file with the change of the user
+
 #### Scenario: Keychain that is not available
 - **WHEN** a secret is in the keychain, and the session of the removal has no keychain
 - **THEN** the system names the secret, says that the removal is not complete, and keeps its state
