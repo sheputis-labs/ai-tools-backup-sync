@@ -32,14 +32,14 @@ _MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I
 # In a table of environment variables, and in the options of a plugin, the name decides, also
 # for a value that is made of plain words, for example `correct-horse`.
 _ENV_NAME = re.compile(
-    r"encryption|signing|(?:^|[_-])(?:key|salt|pin|login|cookie)$|pwd$|(?<!by)(?<!com)pass$"
+    r"encryption|signing|(?:^|[_-])(?:key|salt|pin\d*|login|cookie)$|pwd\d*$|(?<!by)(?<!com)pass$"
     r"|(?:^|[_-])pass[_-](?!thr|(?:rate|mode|count|limit)(?:$|[_-]))",
     re.I,
 )
 _PLAIN_WORD = re.compile(
     r"true|false|yes|no|on|off|enabled|disabled|none|null|never|always|auto|default|latest", re.I
 )
-_PASSWORD_NAME = re.compile(r"(?:pin|pass|pwd|passw(?:or)?d|passphrase)(?:[_-]?\d{1,2})?$", re.I)
+_PASSWORD_NAME = re.compile(r"(?:pin|pass|pwd|passw(?:or)?d|passphrase)[_-]?\d*$", re.I)
 _ONE_KEY = (
     r"(?:\S|f\d{1,2}|space|enter|return|tab|esc|escape|up|down|left|right|home|end|insert"
     r"|delete|backspace|page[ _-]?(?:up|down))"
@@ -335,9 +335,11 @@ def same_names(new: Any, old: Any, known: Mapping[str, str]) -> Any:
     if isinstance(new, str) and isinstance(old, str):
         if new == old or not needed(new):
             return new
-        pairs = list(zip(_TOKEN_NAME.findall(new), _TOKEN_NAME.findall(old), strict=False))
-        alike = _TOKEN_NAME.sub("*", new) == _TOKEN_NAME.sub("*", old)
-        return old if alike and all(a == b or _one_value(a, b, known) for a, b in pairs) else new
+        # Each second part is a name.
+        ours, theirs = _TOKEN_NAME.split(new), _TOKEN_NAME.split(old)
+        names = zip(ours[1::2], theirs[1::2], strict=False)
+        alike = ours[::2] == theirs[::2]
+        return old if alike and all(a == b or _one_value(a, b, known) for a, b in names) else new
     if isinstance(new, Mapping) and isinstance(old, Mapping):
         return {k: same_names(v, old.get(k), known) for k, v in new.items()}
     if isinstance(new, list) and isinstance(old, list):
@@ -501,12 +503,14 @@ def _at_known_places(
     missing here. So the earlier decision about a place counts too."""
     before = dict(strings(base.get((item.file, item.key)), item.key)) if item.key else {}
     # A list or a table of an option is sensitive as a whole, also after a change of its order.
-    options = {k[:4] for k, text in before.items() if k[0] == "pluginConfigs" and needed(text)}
+    options = {k for k, text in before.items() if k[0] == "pluginConfigs" and needed(text)}
+    tables = {k[:4] for k in options if len(k) > 4}
+    options = {k[:4] for k in options}
     for piece in pieces:
         value, text = _part(piece.text), before.get(piece.key, "")
         if not value:
             continue
-        if len(piece.key) > 4 and piece.key[:4] in options:
+        if piece.key[:4] in (options if len(piece.key) > 4 else tables):
             yield piece, value
             continue
         inside = [known[n] for n in needed(text) if known.get(n) and known[n] in piece.text]
@@ -517,7 +521,7 @@ def _at_known_places(
             yield piece, value  # also if the user changed the value
         elif inside:
             yield from ((piece, v) for v in inside)
-        elif not (in_list or text) and known.get(secret_name(piece.key)) == value:
+        elif not in_list and text != piece.text and known.get(secret_name(piece.key)) == value:
             yield piece, value
 
 

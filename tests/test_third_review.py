@@ -106,6 +106,7 @@ def test_half_of_a_character(pair, origin, tmp_path):  # noqa: F811
         ("APP_SALT", "pepper"),
         ("DB_PASS_1", "hunter2"),
         ("DB_PASSWORD_2", "1234567"),
+        ("PIN2", "7654321"),
         ("DB_PASS_MODERN", "hunter2"),
         ("ENCRYPTION_PRIMARY_KEY", "k9f2Lq8"),
         ("ADMIN_PASS_PROD", "tiger-lily-42"),
@@ -223,7 +224,7 @@ def test_an_option_stays_secret_without_the_files_of_its_plugin(box, origin):  #
     assert one.json(".claude/settings.json")["pluginConfigs"]["a@tools"]["options"] == values
     # A list in another order, and a table in place of a value.
     settings = one.json(".claude/settings.json")
-    changed = values | {"codes": ["c0d3b"], "door": {"code": "n3wzz"}}
+    changed = values | {"codes": "c0d3b", "door": {"code": "n3wzz"}}
     settings["pluginConfigs"]["a@tools"]["options"] = changed
     one.settings(**settings)
     one.push()
@@ -287,6 +288,30 @@ def test_the_names_of_secrets_in_a_list():
     assert same_names({"k": f"-H {b}"}, {"k": f"-H {a}"}, known) == {"k": f"-H {a}"}
     assert same_names({"k": f"-H {b}"}, {"k": f"-X {a}"}, known) == {"k": f"-H {b}"}
     assert same_names({"k": "plain"}, {"k": a}, known) == {"k": "plain"}
+    for new, old in ((f"-H {a}", "-H *"), ("-H *", f"-H {a}"), (f"* {a}", f"{b} *")):
+        assert same_names(new, old, known) == new
+
+
+def test_a_star_in_the_place_of_a_secret(pair, origin):  # noqa: F811
+    one, two = pair
+    token, file = "tok-one-11aa", ".claude/CLAUDE.md"
+    one.write(".claude.json", {"mcpServers": {"db": {"command": "x", "env": {"TOKEN": token}}}})
+    store = one.engine().store
+    store.choose(items_of(one)[".claude.json > mcpServers > db"], SyncClass.SYNC)
+    store.save()
+    one.write(file, f"Login: *\nFirst {token}\nThen {token}\n")
+    one.push()
+    two.answers = {"hidden": "tok-work-99"}
+    two.pull()
+    changed = f"Login: {token}\nFirst *\nThen {token}\n"
+    one.write(file, changed)
+    one.push()
+    two.pull()
+    assert two.read(file) == changed.replace(token, "tok-work-99")
+    two.write(".claude/rules/new.md", "A new file\n")
+    two.push()
+    one.pull()
+    assert one.read(file) == changed
 
 
 # M3: a complete file of settings, for example a theme.
