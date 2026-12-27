@@ -18,6 +18,7 @@ from .content import Piece
 from .documents import DocumentError, parse, strings
 from .model import Item
 from .portable import RoundTripError, line_feeds, same
+from .state import State
 from .variables import PREFIX, Variables, map_strings
 
 SHORTEST_ANYWHERE = 8  # a shorter value is replaced only at its own place
@@ -32,11 +33,17 @@ _MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I
 # for a value that is made of plain words, for example `correct-horse`.
 _ENV_NAME = re.compile(
     r"encryption|signing|(?:^|[_-])(?:key|salt|pin|login|cookie)$|pwd$|(?<!by)(?<!com)pass$"
-    r"|(?:^|[_-])pass[_-](?!thr)",
+    r"|(?:^|[_-])pass[_-](?!thr|rate|mode|count|limit)",
     re.I,
 )
 _PASSWORD_NAME = re.compile(r"(?:pin|pass|pwd|passw(?:or)?d|passphrase)$", re.I)
-_KEYBOARD = re.compile(r".|f\d{1,2}|space|enter|return|tab|esc|escape", re.I)
+_ONE_KEY = (
+    r"(?:\S|f\d{1,2}|space|enter|return|tab|esc|escape|up|down|left|right|home|end|insert"
+    r"|delete|backspace|page[ _-]?(?:up|down))"
+)
+_MODIFIER = r"(?:ctrl|alt|cmd|shift|super|meta)[+-]"
+_KEYBOARD = re.compile(rf"(?:{_MODIFIER})*{_ONE_KEY}(?: {_ONE_KEY})*", re.I)
+_OTHER_KEY = re.compile(r"(?:sort|cache|group|primary|foreign|partition|hot)[_-]?key$", re.I)
 # In a file with any meaning, `tokenizer` and `password_field` are normal names. So there the
 # name must end like this, or the value must hold a long part with letters and digits.
 _SURE = re.compile(
@@ -125,7 +132,8 @@ def _switch(value: str) -> bool:
     if _holds_login(value):
         return False
     return bool(
-        re.fullmatch(r"\d{1,6}|true|false|yes|no|on|off", value, re.I)
+        re.fullmatch(r"\d{1,6}|v?\d+(?:\.\d+)+", value)
+        or re.fullmatch(r"true|false|yes|no|on|off|never|always|auto|default|latest", value, re.I)
         or re.match(r"(?:https?://|~/|\.{1,2}/|[A-Za-z]:[\\/])", value)
         or re.match(rf"/(?:{_TOP_FOLDERS})(?:/|$)", value)
     )
@@ -146,9 +154,11 @@ def _maybe(name: str, value: str) -> bool:
 
 def _in_env(name: str, value: str) -> bool:
     name = re.sub(r"(?<=[a-z\d])(?=[A-Z])", "_", name)  # `loginKey` is `login_Key`
-    number = re.fullmatch(r"\d+", value) and _PASSWORD_NAME.search(name)
-    named = _ENV_NAME.search(name) or _NAME.search(name)
-    return bool(named) and (bool(number) or not _switch(value))
+    if _OTHER_KEY.search(name) or not (_ENV_NAME.search(name) or _NAME.search(name)):
+        return False
+    if value.isdecimal():  # a limit of tokens or a time has up to seven digits
+        return bool(_PASSWORD_NAME.search(name)) or len(value) > 7
+    return not _switch(value)
 
 
 def _in_option(piece: Piece) -> bool:
@@ -318,7 +328,9 @@ def unique_names(
     names = set(in_use)
     result = []
     for secret in sorted(found, key=lambda s: (s.item.file, s.key, s.name)):
-        name = by_value.get(secret.value)
+        # Two secrets can have one value here, and different values on another machine.
+        same = known.get(secret.name) == secret.value
+        name = secret.name if same else by_value.get(secret.value)
         if name is None:
             name, number = secret.name, 2
             while name in names:
@@ -389,10 +401,18 @@ def scan_items(
     known: Placeholders,
     accepted: Callable[[Item, str], bool],
     scan: Scanner | None,
+    base: State | None = None,
 ) -> Scan:
+    """`base` is the last synced state. A place that held a secret there still holds one."""
     result, found = Scan(), []
     for item, pieces in groups:
-        for piece, value, source in _in_pieces([p for p in pieces if p.structured]):
+        structured = [p for p in pieces if p.structured]
+        hits = list(_in_pieces(structured))
+        seen = {(piece.key, value) for piece, value, _ in hits}
+        for piece, value in _at_known_places(item, structured, known.values, base or State()):
+            if (piece.key, value) not in seen:
+                hits.append((piece, value, "stored secret"))
+        for piece, value, source in hits:
             if not accepted(item, value):
                 found.append(Secret(secret_name(piece.key), item, piece.key, value, source))
         for piece in (p for p in pieces if not p.structured and not p.raw):
@@ -432,6 +452,28 @@ def scan_items(
     if more:
         _capture(result, groups, variables, known, _named(found, groups, known.values))
     return result
+
+
+def _at_known_places(
+    item: Item, pieces: list[Piece], known: Mapping[str, str], base: State
+) -> Iterator[tuple[Piece, str]]:
+    """Only the files of a plugin tell which of its options are sensitive, and they can be
+    missing here. So the earlier decision about a place counts too."""
+    before = dict(strings(base.get((item.file, item.key)), item.key)) if item.key else {}
+    for piece in pieces:
+        value, text = _part(piece.text), before.get(piece.key, "")
+        if not value:
+            continue
+        inside = [known[n] for n in needed(text) if known.get(n) and known[n] in piece.text]
+        scheme = _SCHEME.fullmatch(text)
+        whole = _TOKEN_NAME.fullmatch(scheme[2] if scheme else text)
+        in_list = piece.key[-1].isdigit()  # another entry can have this place now
+        if whole and (inside or (whole[1] in known and not in_list)):
+            yield piece, value  # also if the user changed the value
+        elif inside:
+            yield from ((piece, v) for v in inside)
+        elif not in_list and known.get(secret_name(piece.key)) == value:
+            yield piece, value
 
 
 def _named(found: list[Secret], groups, known: Mapping[str, str]) -> list[Secret]:

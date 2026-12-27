@@ -24,7 +24,7 @@ from .model import Item, SyncClass
 from .programs import find
 from .secrets import Placeholders, Scan, Scanner, Secret, gitleaks, masked, scan_items
 from .shell import commands_of
-from .state import Blob, is_data, kind_of
+from .state import Blob, State, is_data, kind_of
 from .store import Decision, Profile, Store, fingerprint
 from .variables import Variables
 
@@ -59,8 +59,10 @@ def analyze(
     scan: Scanner | None = None,
     mine: Callable[[Item], bool] = lambda item: item.cls is SyncClass.SYNC and not item.private,
     portable: bool = True,
+    base: State | None = None,
 ) -> Report:
     """`known` holds the stored secrets of this machine. `scan` replaces gitleaks in tests.
+    `base` is the last synced state.
 
     `mine` selects the items of one repository. Items of the private repository belong to one
     account or machine, so without `portable` only secrets and broken files count.
@@ -122,7 +124,7 @@ def analyze(
     def accepted(item: Item, value: str) -> bool:
         return store.accepts(Decision(item.file, item.key, "secret", fingerprint(value)))
 
-    result = scan_items(groups, variables, Placeholders(known or {}), accepted, scan)
+    result = scan_items(groups, variables, Placeholders(known or {}), accepted, scan, base)
     report.secrets, report.scan_error = result.secrets, result.error
     found += _secrets(result, known or {})
     for piece, text in result.portable if portable else ():
