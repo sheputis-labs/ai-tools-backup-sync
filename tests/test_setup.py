@@ -652,6 +652,37 @@ def test_a_private_connection_stops_a_guest_setup(station, archive):
     assert "acme" not in (station.store.folder / "machine.toml").read_text("utf-8")
 
 
+def test_a_script_that_the_user_does_not_take(station, archive):
+    """Its setting stays out too, because it gives an error in each session."""
+    station.answers["Write it"] = "n"
+    station.interactive = False
+    result = station.setup(archive, yes=True)
+    station.interactive = True
+    assert ("claude/statusline.sh", ()) in result.left
+    station.answers["Write it"] = "y"
+    real = station.answer
+    station.answer = lambda prompt: (
+        "n" if "Write it" in prompt and "#!/bin/sh\n" in shown(station) else real(prompt)
+    )
+    result = station.setup(archive)
+    assert "needs claude/statusline.sh" in result.left["claude/settings.json", ("statusLine",)]
+    assert "statusLine" not in station.json(".claude/settings.json")
+
+
+def shown(station) -> str:
+    """The change that the last question is about."""
+    return station.text.rpartition(" can run code")[2].replace("+", "") + "\n"
+
+
+def test_a_tool_that_is_not_here_is_no_problem(station, first, tmp_path):
+    first.write(".config/herdr-app/settings.json", {"zoom": 1, "font_size": 13})
+    file = tmp_path / "app.zip"
+    file.write_bytes(first.engine().export())
+    result = station.setup(file)
+    assert not result.left and result.absent == {"herdr-app": 2}
+    assert "is not on this machine, so 2 items did not arrive" in station.text
+
+
 def test_a_name_that_no_item_has(station, archive):
     with pytest.raises(SyncError, match="stiling"):
         station.setup(archive, only=["stiling"])

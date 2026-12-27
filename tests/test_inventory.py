@@ -29,7 +29,7 @@ def test_claude_items_on_each_system(machine):
         "@plugins/my-mod": "sync",
         "projects/-home-x/memory": "account",
         "projects/-home-x/a.jsonl": "never",
-        "plugins/data/some-plugin": "ask",
+        "plugins/data/some-plugin": "account",
         "plugins/cache": "never",
         ".credentials.json": "never",
         "hooks/herdr-agent-state.sh": "reinstall",

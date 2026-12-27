@@ -688,7 +688,7 @@ def test_missing_program_leaves_the_tool_out(box):
     one, two = box("one"), box("two")
     one.write(".config/herdr/config.toml", '[theme]\nname = "nord"\n')
     one.push()
-    assert "not on this machine" in str(two.pull().left)
+    assert two.pull().absent == {"herdr": 1} and "not on this machine" in two.text
     assert not (two.home / ".config").exists()
 
 

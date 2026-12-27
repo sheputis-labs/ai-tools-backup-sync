@@ -30,7 +30,7 @@ from .findings import Finding, Severity
 from .fonts import named_fonts
 from .github import GitHub
 from .herdr import app_fonts
-from .inventory import collect, locate
+from .inventory import TOOLS, collect, locate
 from .live import (
     ACCOUNT,
     IN_THE_WAY,
@@ -54,7 +54,7 @@ from .live import (
 from .machine import Machine
 from .managed import OFFICIAL
 from .merge import Conflict, Merged, merge3, merge_text, whole_folders
-from .model import Item, SyncClass
+from .model import Item, SyncClass, counted
 from .policy import (
     GROUPS,
     default_class,
@@ -116,6 +116,7 @@ class View:
 class Result:
     written: list[Address] = field(default_factory=list)
     left: dict[Address, str] = field(default_factory=dict)  # unit and the reason
+    absent: dict[str, int] = field(default_factory=dict)  # items for a tool that is not here
 
 
 @dataclass
@@ -424,7 +425,7 @@ class Engine:
         ]
         self.say(
             f"{len(report.undecided)} undecided, {len(report.of(Severity.BLOCK))} blocked, "
-            f"{len(report.of(Severity.WARN))} warnings. Details: aisync check"
+            f"{counted(len(report.of(Severity.WARN)), 'warning')}. Details: aisync check"
         )
         for item in report.undecided[:MOST_NAMES]:
             self.say(f"  undecided: {item.place}" + (f" ({item.note})" if item.note else ""))
@@ -432,7 +433,7 @@ class Engine:
             self.say(f"  ... {len(report.undecided) - MOST_NAMES} more")
         if report.undecided:
             self.say("To decide, run: aisync resolve")
-        self.say(f"{len(local)} items stay local and have no backup. List: aisync inventory")
+        self.say(f"Local, with no backup: {counted(len(local), 'item')}. List: aisync inventory")
 
     def diff(self, name: str = "") -> bool:
         view = self.view(keep="local")
@@ -525,7 +526,8 @@ class Engine:
             self._report(result)
             waiting = [i for i in view.report.undecided if i.note == WAITS]
             if waiting:
-                self.say(f"{len(waiting)} items sync on another machine, but not on this one.")
+                count = counted(len(waiting), "item")
+                self.say(f"Another machine syncs {count} that this machine keeps local.")
             for file in sorted(self.store.named):
                 self.say(f"  {file} stays here. A setting from the repository names it.")
             if waiting or self.store.named:
@@ -587,10 +589,15 @@ class Engine:
             if chosen:
                 reason = (
                     view.local.reason(unit)
-                    or self._not_installed(unit)
                     or self._not_allowed(view, target, unit)
                     or writer.source_of_plugin(unit)
                 )
+                tool = unit[0].split("/")[0]
+                if not reason and tool != "claude" and tool in self._missing_tools:
+                    result.absent[tool] = result.absent.get(tool, 0) + 1
+                    wanted.remove(unit)
+                    self._leave(result, view, target, base, unit, "")
+                    continue
             if reason or not chosen:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
@@ -619,6 +626,7 @@ class Engine:
             reason = (
                 self._unready(view, target, unit)
                 or self._no_plugin(target, unit)
+                or self._no_script(view, target, unit, result)
                 or (IN_THE_WAY if any(map(writer.in_the_way, _files(target, unit))) else "")
                 or self._refused(view, target, unit)
             )
@@ -697,7 +705,7 @@ class Engine:
             if item.key[:1] == ("hooks",) and item.cls is not SyncClass.REINSTALL:
                 self.say(f"  not in the archive: {item.place}: {item.cls} hooks have no name")
         if warnings := view.report.of(Severity.WARN):
-            self.say(f"{len(warnings)} warnings. Details: aisync check")
+            self.say(f"{counted(len(warnings), 'warning')}. Details: aisync check")
         self._own_rules(view)
         archive = Archive(self.machine.os, tool_versions(self.machine.which))
         view.remote.update(view.merged.state)
@@ -801,6 +809,7 @@ class Engine:
                 self.programs |= engine.programs
                 result.written += part.written
                 result.left |= part.left
+                result.absent |= part.absent
             if not dry_run:
                 self._confirm_written(result)
                 self.store.save()
@@ -814,12 +823,6 @@ class Engine:
         base.take(view.base, unit)
         if reason:
             result.left[unit] = reason
-
-    def _not_installed(self, unit: Address) -> str:
-        tool = unit[0].split("/")[0]
-        if tool != "claude" and tool in self._missing_tools:
-            return "its program is not on this machine"
-        return ""
 
     @property
     def _missing_tools(self) -> set[str]:
@@ -875,6 +878,18 @@ class Engine:
         name, names = extensions.switched(unit), extensions.names_in(target)
         if (name and name not in names) or (unit == extensions.MARKET_ADDRESS and not names):
             return "its plugin is not on this machine"
+        return ""
+
+    def _no_script(self, view: View, target: State, unit: Address, result: Result) -> str:
+        """A setting for a script that the user did not take gives an error in each session."""
+        if not unit[1] or target.get(unit) is MISSING:
+            return ""
+        text = rendered(target, unit, view.values)
+        for file, key in result.left:
+            tool, _, path = file.partition("/")
+            place = locate(self.machine, Item(tool, path, SyncClass.SYNC))
+            if not key and not os.path.lexists(place) and re.search(rf"/{re.escape(path)}\b", text):
+                return f"needs {file}, which is not on this machine"
         return ""
 
     def _refused(self, view: View, target: State, unit: Address) -> str:
@@ -1196,7 +1211,10 @@ class Engine:
                 yield f"the font {name}, which is not installed"
 
     def _report(self, result: Result) -> None:
-        self.say(f"{len(result.written)} changes written.")
+        self.say(f"{counted(len(result.written), 'change')} written.")
+        for tool, number in result.absent.items():
+            count = counted(number, "item")
+            self.say(f"{TOOLS[tool][0]} is not on this machine, so {count} did not arrive.")
         if any(k[:1] == ("enabledPlugins",) for _, k in result.written):
             self.say("Claude Code gets the new plugins at its next start.")
         area = extensions.unit("")[0]
@@ -1240,7 +1258,7 @@ class Engine:
                 self.say(f"  ! {label(conflict.address)}: changed on both sides. Run: aisync pull")
             warnings = view.report.of(Severity.WARN)
             if self.interactive and warnings:
-                self.say(f"{len(warnings)} warnings. Details: aisync check")
+                self.say(f"{counted(len(warnings), 'warning')}. Details: aisync check")
                 for finding in (f for f in warnings if f.check == "encoding"):
                     self.say(f"  {finding.place}: {finding.message}")
             old_copies = [] if self.private else self._old_copies(view, dry_run)
@@ -1260,7 +1278,7 @@ class Engine:
             self._check(writing=True)  # the questions can take a long time
             self._publish(view, changed, extras, old_copies)
             result.written = changed
-            self.say(f"{len(changed)} changes pushed.")
+            self.say(f"{counted(len(changed), 'change')} pushed.")
             return result
 
     def _account_areas(self, view: View) -> list[Address]:
@@ -1334,7 +1352,7 @@ class Engine:
                 self.say(f"No keychain is available. {secret.name} is in a private file here.")
         self.store.save()
         try:
-            self.repository.publish(tree, f"Update {len(changed)} items")
+            self.repository.publish(tree, f"Update {counted(len(changed), 'item')}")
         finally:
             # The clone can go back to the last fetch, but the rules of the user stay.
             write_private(self.folder / RULES, tree[RULES])

@@ -4,6 +4,10 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 
 
+def counted(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
 class SyncClass(StrEnum):
     SYNC = "sync"
     MACHINE = "machine"

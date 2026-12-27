@@ -10,6 +10,8 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from .model import counted
+
 SAME_MODIFIER = {
     "command": "cmd", "super": "cmd", "win": "cmd", "control": "ctrl",
     "opt": "alt", "option": "alt", "meta": "alt",
@@ -197,7 +199,7 @@ def problems(bindings: Iterable[Binding], target: str, keymap: KeyMap | None) ->
             places[binding.section, keys].append(binding)
         found += _single(binding, chords, target, binding in changed)
     if no_map:
-        text = f"{len(no_map)} bindings use Cmd, which {target} does not have"
+        text = f"{counted(len(no_map), 'binding')} with Cmd, which {target} does not have"
         found.insert(0, KeyProblem("cmd", text, tuple(sorted(no_map))))
     return [*found, *_shared(places, changed)]
 

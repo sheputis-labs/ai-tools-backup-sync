@@ -277,6 +277,8 @@ def test_a_mod_reaches_the_other_machine_and_loads_there(two, origin):  # noqa: 
     add_mod(one)
     one.write(f"{MOD}/node_modules/x/index.js", "FAKE-dependency")
     one.write(f"{MOD}/dist/out.js", "FAKE-build")
+    one.write(f"{MOD}/.claude-plugin/types/.gitignore", "*\n")
+    one.write(f"{MOD}/.claude-plugin/types/index.d.ts", "FAKE-types")
     before = one.json(".claude/settings.json")
     one.push()
     assert b"FAKE-" not in history(origin) and b"session-1" not in history(origin)

@@ -93,7 +93,7 @@
 
 ## 12. Trial and documentation
 
-- [ ] 12.1 Run `check` and `export` against the real first machine, read-only, and review the archive by hand
-- [ ] 12.2 Restore the archive into an empty home folder in a Linux container
+- [x] 12.1 Run `check` and `export` against the real first machine, read-only, and review the archive by hand
+- [x] 12.2 Restore the archive into an empty home folder in a Linux container
 - [ ] 12.3 Do the first push after the owner approves it
 - [ ] 12.4 Write the user guide: setup, new machine, contractor case, conflicts, lost password, leaked secret
