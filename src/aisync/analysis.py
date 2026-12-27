@@ -2,7 +2,6 @@
 
 import os
 import re
-import shutil
 import subprocess
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -22,6 +21,7 @@ from .keycheck import key_findings
 from .machine import Machine
 from .markers import collect_markers, marker_pattern
 from .model import Item, SyncClass
+from .programs import find
 from .secrets import Placeholders, Scan, Scanner, Secret, gitleaks, masked, scan_items
 from .shell import commands_of
 from .state import Blob, is_data, kind_of
@@ -328,7 +328,7 @@ def _versions(items, machine, profiles, which) -> list[Finding]:
     return found
 
 
-def tool_versions(which: Callable[[str], object] = shutil.which) -> dict[str, str]:
+def tool_versions(which: Callable[[str], object] = find) -> dict[str, str]:
     versions = {}
     for tool in ("claude", "herdr"):
         program = which(tool)

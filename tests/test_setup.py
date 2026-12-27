@@ -11,6 +11,7 @@ from test_sync import Box, box, history, origin  # noqa: F401
 
 from aisync import cli
 from aisync.archive import unpack
+from aisync.before import Before
 from aisync.connect import Connector, InitStopped
 from aisync.managed import Policy, Source, folder_sources, read
 from aisync.policy import GROUPS, group_of
@@ -868,6 +869,52 @@ def test_removal_deletes_the_downloads_of_new_plugins_only(station, company, arc
     assert content(station.home) == before
 
 
+def test_two_plugins_with_one_data_folder(station, company, archive):
+    """`a@tools-x` and `a-tools@x` both use `a-tools-x`."""
+    station.answers["  > "] = "r"
+    station.setup(archive)
+    engine = station.engine()
+    engine.before.plugins.append("a@tools-x")
+    engine.before.save()
+    station.write(".claude/plugins/data/a-tools-x/x", "x")
+    installed = {"plugins": {"a-tools@x": [], "a@tools-x": []}}
+    station.write(".claude/plugins/installed_plugins.json", installed)
+    assert station.remove(yes=True) == []
+    assert (station.home / ".claude/plugins/data/a-tools-x/x").is_file()
+    assert "another plugin uses it" in station.text
+    assert "the plugin a@tools-x, with its downloads and its data" in station.text
+
+
+def test_a_stop_after_the_write_of_the_servers(station, company, archive, monkeypatch):
+    """The removal can still take the values out."""
+    station.answers["  > "] = "r"
+    real = Before.wrote
+
+    def wrote(before, path, *rest):
+        if path.name == ".claude.json":
+            raise KeyboardInterrupt
+        real(before, path, *rest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Before, "wrote", wrote)
+        with pytest.raises(KeyboardInterrupt):
+            station.setup(archive)
+    assert "value-for-this-client" in station.read(".claude.json")
+    station.answers["  > "] = "b"
+    assert station.remove() == []
+    assert "value-for-this-client" not in station.read(".claude.json")
+    assert not (station.home / ".local").exists()
+
+
+def test_the_text_of_a_theme_brings_no_other_file(station, first, tmp_path):
+    first.write(".claude/rules/other.md", "text\n")
+    first.write(".claude/themes/dark.json", {"name": "rules/other.md"})
+    result = station.setup(newer(first, tmp_path), only=["styling"])
+    files = {file for file, _ in result.written}
+    assert "claude/themes/dark.json" in files and "claude/statusline.sh" in files
+    assert "claude/rules/other.md" not in files
+
+
 def test_a_problem_keeps_the_state(station, company, archive):
     station.answers["  > "] = "r"
     station.setup(archive)
@@ -914,7 +961,15 @@ def test_sources(tmp_path):
     for text in ("git@github.com:me/config.git", "https://github.com/me/config/"):
         assert From.read(text) == From(name="me/config", url=text)
     assert From.read("git@git.example.com:a/b.git").name == ""
-    for text in ("missing.zip", "--upload-pack=x", "ext::sh", "https://me:FAKE@example.com/x", "x"):
+    for text in (
+        "missing.zip",
+        "--upload-pack=x",
+        "ext::sh",
+        "https://me:FAKE@example.com/x",
+        "HTTPS://me:FAKE@example.com/x",
+        "ssh://me:FAKE@example.com/x",
+        "x",
+    ):
         with pytest.raises(InitStopped):
             From.read(text)
 

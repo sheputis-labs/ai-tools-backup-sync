@@ -159,6 +159,7 @@ This applies to all three tools.
 - The tool looks at key names, MCP `env`, `headers`, arguments, and web addresses. It does this also in complete JSON and TOML files, for example in the `.mcp.json` of a plugin. It also runs `gitleaks` on all text. Without `gitleaks`, a push stops.
 - In a complete JSON or TOML file, for example of a skill, a value is a secret if it looks random, or if the name is clear, such as `password`, and the value is not made of plain words. A name such as `tokenizer` is fine.
 - In MCP `env`, plain words such as `us-east-1` or `production` are not secrets, unless the name says so. All other values get a placeholder.
+- The name of a variable decides for names such as `PGPASS`, `DB_LOGIN`, `SIGNING_KEY`, or `VAULT_PIN`. Then also a value of plain words is a secret. A path, a web address without a password, and a switch such as `1` or `true` are not.
 - No detection is complete. Read the plan of the first push.
 - A secret in plain text, for example in `CLAUDE.md`, stops the push until you decide.
 - A pull and a restore take missing values from the vault first, and then ask for the others with hidden input. You can skip a value. The items that need it then stay as they are.
@@ -190,7 +191,7 @@ The tool decides these items by their content:
 | `enabledPlugins`, `extraKnownMarketplaces`, and `pluginConfigs` | Sync if the marketplace is public. All others stay local. An enabled and a disabled plugin both keep their state |
 | A marketplace that is a folder on this machine | Stays local. For the source files of each plugin in it, you decide first |
 | Self-made plugins and mods in `dev-mods/` | Sync as source files. On another machine they go to `aisync-plugins/`, and Claude Code loads them at its next start |
-| MCP servers of the user | A local command syncs. If its address, an argument, or a variable names a private host, it stays local. This includes an address that is only a variable. For another remote server, and for a server that `ssh` starts, you decide first |
+| MCP servers of the user | A local command syncs. If its address, an argument, or a variable names a private host or a private network address, it stays local. This includes an address that is only a variable. For another remote server, and for a server that `ssh` starts, you decide first |
 | MCP servers of one project | Stay local, and have no backup in the second repository |
 | `enabledPlugins` and `pluginConfigs` of a self-made plugin or a skill | Follow the class of that plugin or skill |
 

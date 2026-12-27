@@ -24,7 +24,8 @@ from .sync import LONGEST_DIFF, Engine, Stopped, SyncError, _printable
 STATE = (
     *("machine.toml", "synced.json", "synced-private.json", "approved.json", "copies.json"),
     *("marketplaces.json", WANTED, "secret-names.json", "secret-values.json", "lock"),
-    *("snapshots", "portable", "private", "portable.new", "private.new", "incoming", "before"),
+    *("pending.json", "snapshots", "portable", "private", "portable.new", "private.new"),
+    *("incoming", "before"),
 )
 _PLUGIN = re.compile(r"[A-Za-z0-9][\w.-]*@[A-Za-z0-9][\w.-]*")
 _MARKET = re.compile(r"[A-Za-z0-9][\w.-]*")
@@ -129,7 +130,7 @@ class Removal:
             else:
                 self.say(f"  ~ {path}, the earlier file comes back")
         for name in [] if keep_files else self.before.plugins:
-            self.say(f"  - the plugin {name}")
+            self.say(f"  - the plugin {name}, with its downloads and its data")
         count = len(self.engine.secrets.purposes)
         if count:
             self.say(f"  - {count} secret values that aisync stored")
@@ -151,8 +152,8 @@ class Removal:
         if answer == "k":
             self.kept.append(path)
         elif entry.get("names"):
-            old, new = (self._side(entry, side) for side in ("old", "new"))
-            self._keys(path, entry, new if answer == "m" else None, old)
+            new = self._side(entry, "new") if answer == "m" else None
+            self._keys(path, entry, new, self._side(entry, "old"))
         elif answer == "m":
             self._keys(path, entry, self._side(entry, "new"), self._side(entry, "old"))
         else:
@@ -300,13 +301,20 @@ class Removal:
         root = extensions.claude_folder(self.machine)
         enabled = _enabled(root / "settings.json")
         gone = [p for p in self.before.plugins if _PLUGIN.fullmatch(p) and p not in enabled]
+        installed = extensions.read_json(root / "plugins/installed_plugins.json")
+        installed = installed.get("plugins") if isinstance(installed, Mapping) else None
+        others = enabled | (set(installed) if isinstance(installed, Mapping) else set())
+        # `foo@bar-baz` and `foo-bar@baz` use the same folder for their data.
+        shared = {p.replace("@", "-") for p in others - set(gone)}
         for name in gone:
             plugin, _, market = name.rpartition("@")
             for folder in (
                 root / "plugins/cache" / market / plugin,
                 root / "plugins/data" / f"{plugin}-{market}",
             ):
-                if folder.is_dir() and not folder.is_symlink():
+                if folder.name in shared and folder.parent.name == "data":
+                    self.say(f"  {folder} stays, because another plugin uses it")
+                elif folder.is_dir() and not folder.is_symlink():
                     remove_folder(folder)
             parent = root / "plugins/cache" / market
             if parent.is_dir() and not parent.is_symlink() and not any(parent.iterdir()):
