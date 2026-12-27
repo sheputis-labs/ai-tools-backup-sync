@@ -23,11 +23,12 @@ class Document:
     data: MutableMapping[str, Any]
     indent: str | int | None = 2
     final_newline: bool = True
+    spaces: bool = False  # after the marks of a file with one line
 
     def dump(self) -> str:
         if self.kind == "toml":
             return tomlkit.dumps(self.data)
-        separators = (",", ":") if self.indent is None else None
+        separators = (",", ":") if self.indent is None and not self.spaces else None
         text = json.dumps(self.data, ensure_ascii=False, indent=self.indent, separators=separators)
         return text + ("\n" if self.final_newline else "")
 
@@ -54,7 +55,8 @@ def parse(text: str, kind: str) -> Document:
         raise DocumentError("the top level is not an object")
     match = re.match(r"\s*\{\r?\n([ \t]+)", text)
     indent = match.group(1) if match else (None if data else 2)
-    return Document("json", data, indent, text.endswith("\n"))
+    spaces = re.match(r'\s*\{\s*"(?:[^"\\]|\\.)*"\s*:\s', text) is not None
+    return Document("json", data, indent, text.endswith("\n"), spaces)
 
 
 def load(path: Path, kind: str) -> Document:

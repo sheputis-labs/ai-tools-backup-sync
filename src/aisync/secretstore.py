@@ -105,6 +105,22 @@ class SecretStore:
         if self.purposes.pop(name, None) is not None:
             self._save(self._index, self.purposes)
 
+    def forget_all(self) -> list[str]:
+        """Delete each value. Returns the names that the keychain did not delete."""
+        failed = []
+        for name in list(self.purposes):
+            self.delete(name)
+            try:
+                left = self.keychain and self.keychain.get_password(self._service, name)
+            except KeyringError:
+                left = True
+            if left:
+                failed.append(name)
+        if failed:
+            self.purposes = dict.fromkeys(failed, "")
+            self._save(self._index, self.purposes)
+        return failed
+
     def all(self) -> dict[str, str]:
         values = {name: self.get(name) for name in self.purposes}
         return {name: value for name, value in values.items() if value is not None}

@@ -79,11 +79,11 @@
 
 ## 10. Workstation setup
 
-- [ ] 10.1 Write `setup` from a repository and from an archive, with `--only`
-- [ ] 10.2 Write guest mode and test that each write path to a repository is off
-- [ ] 10.3 Write the detection of managed settings on each operating system
-- [ ] 10.4 Write `remove` and test that a fake home folder is the same as before the setup
-- [ ] 10.5 Test the contractor case from start to end on clean macOS, Linux, and Windows machines in CI
+- [x] 10.1 Write `setup` from a repository and from an archive, with `--only`
+- [x] 10.2 Write guest mode and test that each write path to a repository is off
+- [x] 10.3 Write the detection of managed settings on each operating system
+- [x] 10.4 Write `remove` and test that a fake home folder is the same as before the setup
+- [x] 10.5 Test the contractor case from start to end on clean macOS, Linux, and Windows machines in CI
 
 ## 11. Plugin
 

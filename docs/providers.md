@@ -89,6 +89,43 @@ This applies to all three tools. It is optional, and the tool asks before it cre
 - If you pushed an item and it becomes an account item later, the first repository still has a copy. The next push in a terminal offers to delete it. Your other machines then delete the item too, and the git history keeps old versions.
 - Without such an earlier push, the first repository never holds this content.
 
+## A new workstation, and guest mode
+
+This applies to all three tools.
+
+- `aisync setup SOURCE` takes an archive, `OWNER/NAME` on GitHub, or a git address. It shows the plan, writes the portable items, and lists the steps that remain, for example the sign-in.
+- It never replaces a file or a setting that exists without your answer. For `CLAUDE.md`, you can keep yours, take the other one, or keep both texts in one file.
+- `--only` limits the setup to items or groups: instructions, skills, plugins, styling, keys, and settings.
+- A second setup from the same source changes nothing. A setup from a newer source changes only what is new.
+- With `--guest`, nothing can leave the machine. Push, pull, export, `init`, `opt-in`, `role`, `marker`, `classify`, and `aisync secrets backup` are off until `aisync remove`.
+- A guest gets no account items, no values of another machine, and no vault. If an MCP server needs a secret, the tool asks for a value for this machine, or leaves the server out.
+- The state of a guest machine holds no account name, no repository address, and no list of markers. For updates, run the setup again with the same source.
+
+## Settings that a company manages
+
+This applies to Claude Code only. The tool reads these settings, and never changes them.
+
+| System | Places |
+|---|---|
+| macOS | `/Library/Application Support/ClaudeCode/`, the managed preferences `com.anthropic.claudecode` |
+| Linux, WSL | `/etc/claude-code/` |
+| Windows | `C:\Program Files\ClaudeCode\`, the registry key `SOFTWARE\Policies\ClaudeCode` |
+| All | The copy of the server settings, `~/.claude/remote-settings.json` |
+
+- The plan names each item that these settings override or turn off, for example your own hooks or a model.
+- If the settings do not allow a marketplace, the tool leaves out its plugins and names the reason.
+- If the tool cannot read one of these places, it says so. Then the list of clashes can have gaps.
+
+## The end of the use
+
+- `aisync remove` brings back the files from before the first write of aisync, on a guest machine and on your own machines. It also deletes the stored secrets, the snapshots, and the state.
+- It removes the downloads and the data of plugins that aisync added. Plugins that you had before stay.
+- In `~/.claude.json`, it changes only the MCP servers. Claude Code changes this file all the time, so the rest stays as it is.
+- If a file changed after the last write of aisync, the tool names the changed settings and asks what to do. You can remove only what aisync wrote, bring back the earlier file, or keep the file. The question can also show the difference.
+- If a step does not work, the state stays. You can run the command again.
+- `aisync remove --keep-files` ends the sync and keeps all items.
+- The repository and your other machines do not change.
+
 ## Archives
 
 This applies to all three tools. An archive needs no GitHub account.
@@ -260,7 +297,7 @@ Planned as `add-cursor-adapter`. This table is the plan and not the current beha
 
 ## Styling
 
-Styling is a group that the user can select alone in a setup.
+Styling is a group that you can select alone: `aisync setup SOURCE --only styling`.
 
 | Tool | Items |
 |---|---|
