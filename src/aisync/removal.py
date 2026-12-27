@@ -14,6 +14,7 @@ from . import extensions
 from .claude import marketplaces
 from .connect import remove_folder
 from .documents import DocumentError, parse
+from .entries import alike, groups, is_group, list_in, main, same_frame, within
 from .live import fingerprint_of, replace_file, still_there
 from .policy import folded
 from .secretcli import WANTED
@@ -363,10 +364,6 @@ class Removal:
             raise SyncError(f"{folder} holds other files, so the folder stays")
 
 
-# Without one of these keys, an entry has no meaning, for example a server without a command.
-_MAIN = ("command", "url", "source", "prompt")
-
-
 def _take_back(now: Any, written: Mapping, old: Mapping, path: tuple = ()) -> list[str]:
     """Take the values of aisync out of `now`. Returns a text for each later change."""
     said: list[str] = []
@@ -378,23 +375,23 @@ def _take_back(now: Any, written: Mapping, old: Mapping, path: tuple = ()) -> li
             continue
         if equal(value, ours):
             _set(now, name, first)
-        elif _main(ours) and equal(_main(value), _main(ours)) and not _main(first):
+        elif main(ours) and equal(main(value), main(ours)) and not main(first):
             # For example a status line with another `padding`: nothing works without its command.
             _set(now, name, first)
             said.append(f"{place} came with aisync, so it goes, and your later change of it too")
         elif isinstance(value, Mapping) and isinstance(ours, Mapping):
-            if _main(ours) and not equal(_main(value), _main(ours)):
+            if main(ours) and not equal(main(value), main(ours)):
                 said.append(stays)  # with another command, all of it belongs to the user
                 continue
             below = first if isinstance(first, Mapping) else {}
             said += _take_back(value, ours, below, (*path, name))
             if not value and first is MISSING:
                 del now[name]
-        elif isinstance(value, list) and isinstance(ours, list) and not _main(now):
+        elif isinstance(value, list) and isinstance(ours, list) and not main(now):
             before = first if isinstance(first, list) else []
             rest = _take_out(value, ours, before)
             _set(now, name, rest if rest or first is not MISSING else MISSING)
-            if any(not _within(entry, before) for entry in rest):
+            if any(not within(entry, before) for entry in rest):
                 said.append(f"{place} has later entries of you, so they stay")
         elif value is not MISSING:
             said.append(stays)
@@ -408,39 +405,37 @@ def _set(table: Any, name: str, value: Any) -> None:
         table[name] = value
 
 
-def _main(entry: Any) -> dict:
-    return {n: entry[n] for n in _MAIN if n in entry} if isinstance(entry, Mapping) else {}
-
-
-def _take_out(value: list, ours: list, first: list, back: list | None = None) -> list:
+def _take_out(value: list, ours: list, first: list, *, restore: bool = True) -> list:
     """A list without the entries that aisync added, and with the ones that it removed."""
     result = []
     for entry in value:
-        rest = entry
-        if not _within(entry, first):
-            rest = MISSING if _within(entry, ours) else _without(entry, ours, first)
+        if is_group(entry):
+            rest = _without(entry, ours, first)
+        elif not any(alike(entry, e) for e in ours):
+            rest = entry
+        else:
+            rest = next((e for e in first if alike(entry, e)), MISSING)
+            if rest is not MISSING and not within(entry, ours):
+                rest = entry  # with a later change of the user
         if rest is not MISSING:
             result.append(rest)
-    for entry in first if back is None else back:
-        if not _within(entry, ours) and not any(_alike(entry, e) for e in result):
-            result.append(entry)
+    if restore:
+        known = [e for e in (*ours, *result) if not is_group(e)]
+        single = [e for e in first if not is_group(e)]
+        result += [copy(e) for e in single if not any(alike(e, k) for k in known)]
+        _restore_groups(result, ours, first)
     return result
 
 
-def _without(entry: Any, ours: list, first: list) -> Any:
-    """An entry such as `{"matcher": "Bash", "hooks": [...]}` can hold hooks of both sides."""
-    if not isinstance(entry, Mapping):
-        return entry
-    if _main(entry):
-        came = any(equal(_main(entry), _main(e)) for e in ours)
-        return MISSING if came and not any(equal(_main(entry), _main(e)) for e in first) else entry
-    rest = copy(entry)
-    twin, below = (next((e for e in s if _same_frame(e, entry)), {}) for s in (ours, first))
-    parts = [n for n in entry if isinstance(entry[n], (list, Mapping))]
+def _without(entry: Mapping, ours: list, first: list) -> Any:
+    """A group such as `{"matcher": "Bash", "hooks": [...]}` can hold hooks of both sides."""
+    rest, parts = copy(entry), [n for n in entry if isinstance(entry[n], (list, Mapping))]
+    twin, below = (_group_like(entry, side) for side in (ours, first))
     for name in parts:
         if isinstance(entry[name], list):
-            lists = [[x for e in side for x in _list(e, name)] for side in (ours, first)]
-            rest[name] = _take_out(entry[name], *lists, back=_list(below, name) if twin else [])
+            # The user can give a group another matcher, so all groups count.
+            lists = [[x for e in side for x in list_in(e, name)] for side in (ours, first)]
+            rest[name] = _take_out(entry[name], *lists, restore=False)
         elif twin:
             sides = ({name: side[name]} if name in side else {} for side in (twin, below))
             _take_back(rest, *sides)
@@ -448,26 +443,33 @@ def _without(entry: Any, ours: list, first: list) -> Any:
     return MISSING if gone else rest
 
 
-def _list(entry: Any, name: str) -> list:
-    value = entry.get(name) if isinstance(entry, Mapping) else None
-    return value if isinstance(value, list) else []
+def _group_like(entry: Mapping, side: list) -> dict:
+    return next((g for g in groups(side).values() if same_frame(g, entry)), {})
 
 
-def _within(entry: Any, entries: list) -> bool:
-    return any(equal(entry, e) for e in entries)
-
-
-def _alike(one: Any, two: Any) -> bool:
-    same_main = bool(_main(one)) and equal(_main(one), _main(two))
-    return equal(one, two) or same_main or _same_frame(one, two)
-
-
-def _same_frame(one: Any, two: Any) -> bool:
-    """Two entries with the same plain values, and with lists or tables below the same names."""
-    if not (isinstance(one, Mapping) and isinstance(two, Mapping)):
-        return False
-    sides = [{n: isinstance(v, (list, Mapping)) or v for n, v in e.items()} for e in (one, two)]
-    return any(v is True for v in sides[0].values()) and equal(*sides)
+def _restore_groups(result: list, ours: list, first: list) -> None:
+    """Bring back what aisync removed from the groups of the user."""
+    for group in groups(first).values():
+        written, now = _group_like(group, ours), _group_like(group, result)
+        lost = {}
+        for name, part in group.items():
+            if isinstance(part, list):
+                known = [*list_in(written, name), *list_in(now, name)]
+                lost[name] = [e for e in part if not any(alike(e, k) for k in known)]
+            elif isinstance(part, Mapping):
+                known = {**written.get(name, {}), **now.get(name, {})}
+                lost[name] = {k: v for k, v in part.items() if k not in known}
+        if not any(lost.values()):
+            continue
+        place = next((e for e in result if is_group(e) and same_frame(e, group)), None)
+        if place is None:
+            result.append({**group, **lost})
+            continue
+        for name, part in lost.items():
+            if isinstance(part, list):
+                place[name] = [*place[name], *part]
+            else:
+                place[name].update(part)
 
 
 def _differences(old: Any, new: Any, path: tuple = ()) -> Iterator[str]:

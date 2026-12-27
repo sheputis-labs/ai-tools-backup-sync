@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -13,6 +14,7 @@ from aisync import cli
 from aisync.archive import unpack
 from aisync.before import Before
 from aisync.connect import Connector, InitStopped
+from aisync.entries import carry
 from aisync.managed import Policy, Source, folder_sources, read
 from aisync.policy import GROUPS, group_of
 from aisync.removal import Removal, _take_back
@@ -661,6 +663,79 @@ def test_take_the_values_of_aisync_out(first, ours, now, expected):
     assert table == sides[3]
 
 
+def names_of(settings: dict) -> set[str]:
+    """Each hook and each binding, as one name."""
+    groups = [g for event in settings.get("hooks", {}).values() for g in event]
+    hooks = {h["command"] for g in groups for h in g["hooks"]}
+    return hooks | {k for b in settings.get("bindings", []) for k in b["bindings"]}
+
+
+def edited(draw: random.Random, settings: dict, number: int) -> dict:
+    """The user adds entries, some of them in a group that came from aisync."""
+    now = json.loads(json.dumps(settings))
+    groups = now.setdefault("hooks", {}).setdefault("Stop", [])
+    blocks = now.setdefault("bindings", [])
+    if groups and draw.random() < 0.6:
+        draw.choice(groups)["hooks"].append(run(f"user-{number}"))
+    else:
+        groups.append(group(run(f"user-{number}"), matcher=draw.choice(["Bash", "Edit"])))
+    if groups and draw.random() < 0.3:
+        draw.choice(groups)["hooks"][0]["timeout"] = number
+    if len(groups) > 1 and draw.random() < 0.3:
+        groups.remove(draw.choice(groups))  # an entry of the user or of aisync
+    if blocks and draw.random() < 0.6:
+        draw.choice(blocks)["bindings"][f"user+{number}"] = "x"
+    elif "Mine" not in [b["context"] for b in blocks]:
+        blocks.append({"context": "Mine", "bindings": {f"user+{number}": "x"}})
+    return now
+
+
+def written(draw: random.Random, settings: dict, number: int) -> dict:
+    """aisync replaces its own entries, and leaves the others."""
+    now = json.loads(json.dumps(settings))
+    groups, blocks = (
+        now.setdefault("hooks", {}).setdefault("Stop", []),
+        now.setdefault("bindings", []),
+    )
+    for each in groups:
+        each["hooks"] = [h for h in each["hooks"] if not h["command"].startswith("ours")]
+    groups[:] = [g for g in groups if g["hooks"]]
+    for each in blocks:
+        for key in [k for k in each["bindings"] if k.startswith("ours")]:
+            del each["bindings"][key]
+    blocks[:] = [b for b in blocks if b["bindings"]]
+    for part in range(draw.randint(1, 3)):
+        name = draw.choice([f"ours-{part}", f"ours-{number}-{part}"])
+        same = [g for g in groups if g["matcher"] == "Bash"]
+        if same and draw.random() < 0.5:
+            same[0]["hooks"].append(run(name))
+        else:
+            groups.append(group(run(name)))
+        block = next((b for b in blocks if b["context"] == "Chat"), None)
+        if block is None:
+            blocks.append(block := {"context": "Chat", "bindings": {}})
+        block["bindings"][name.replace("-", "+")] = draw.choice(["x", "y"])
+    return now
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_many_writes_and_changes_in_one_list(seed):
+    """At the end, all entries of the user stay, and none from aisync."""
+    for part in range(150):
+        draw = random.Random(seed * 1000 + part)  # noqa: S311
+        first = edited(draw, {}, 0) if draw.random() < 0.5 else {}
+        now = ours = written(draw, first, 1)
+        ours = json.loads(json.dumps(ours))
+        for number in range(2, draw.randint(3, 6)):
+            before = edited(draw, now, number)
+            now = written(draw, before, number)
+            carry(ours, before, now)
+        now = edited(draw, now, 9)
+        mine = {n for n in names_of(now) if n.startswith("user")}
+        _take_back(now, ours, first)
+        assert names_of(now) == mine, (seed, part)
+
+
 def test_keep_later_entries_of_lists(station, first, tmp_path):
     """A hook of aisync must not stay without its script."""
     script = first.write(".claude/hooks/h.sh", "#!/bin/sh\n").as_posix()
@@ -679,6 +754,30 @@ def test_keep_later_entries_of_lists(station, first, tmp_path):
     }
     assert "statusLine came with aisync, so it goes" in station.text
     assert "permissions > allow has later entries of you" in station.text
+
+
+def test_later_entries_in_a_group_of_aisync(station, first, tmp_path):
+    """A second setup changes the same group of hooks and the same group of key bindings."""
+    chat = {"context": "Chat", "bindings": {"ctrl+a": "chat:one"}}
+    for number in (1, 2):
+        script = first.write(f".claude/hooks/h{number}.sh", "#!/bin/sh\n").as_posix()
+        first.settings(hooks={"Stop": [{"hooks": [run(script)]}]})
+        first.write(".claude/keybindings.json", {"bindings": [chat]})
+        station.setup(newer(first, tmp_path, f"{number}.zip"))
+        chat["bindings"]["ctrl+a"] = "chat:two"
+        if number == 1:
+            now = station.json(".claude/settings.json")
+            now["hooks"]["Stop"][0]["hooks"].append(run("mine"))
+            station.write(".claude/settings.json", now)
+            keys = station.json(".claude/keybindings.json")
+            keys["bindings"][0]["bindings"]["ctrl+b"] = "chat:mine"
+            station.write(".claude/keybindings.json", keys)
+    assert "h2.sh" in station.read(".claude/settings.json")
+    station.answers["  > "] = "m"
+    assert station.remove() == []
+    assert station.json(".claude/settings.json") == {"hooks": {"Stop": [{"hooks": [run("mine")]}]}}
+    mine = {"context": "Chat", "bindings": {"ctrl+b": "chat:mine"}}
+    assert station.json(".claude/keybindings.json")["bindings"] == [mine]
 
 
 def test_an_undo_brings_back_a_value_of_the_user(station, company, archive, first, tmp_path):
@@ -846,6 +945,28 @@ def test_a_private_connection_stops_a_guest_setup(station, archive):
     store.save()
     station.setup(archive)
     assert "acme" not in (station.store.folder / "machine.toml").read_text("utf-8")
+
+
+def test_a_dry_run_leaves_no_state(station, company, archive):
+    station.setup(archive, dry_run=True)
+    assert "Changes on this machine" in station.text
+    assert not station.store.folder.exists()
+    station.answers["  > "] = "r"
+    station.setup(archive)
+    station.setup(archive, dry_run=True)
+    assert station.store.guest
+
+
+def test_a_second_setup_from_an_address(station, first, origin):  # noqa: F811
+    """The address is not on GitHub, so it has no name."""
+    Repository(Store.open(first.machine).portable).connect(str(origin))
+    first.push()
+    url = origin.as_uri()
+    station.interactive = True
+    station.setup(url, guest=False)
+    assert station.store.connections["portable"].url == url
+    station.setup(url, guest=False)
+    assert "Nothing" in station.text or "0 changes" in station.text
 
 
 def test_a_name_that_no_item_has(station, archive):
