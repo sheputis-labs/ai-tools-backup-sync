@@ -1,0 +1,228 @@
+"""Claude Code: imports, scripts, hooks, plugins, and MCP servers."""
+
+import ipaddress
+import os
+import re
+import shlex
+from collections.abc import Iterator, Mapping
+from dataclasses import replace
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .adapter import find, load_adapter, walk_file, walk_folder
+from .documents import DocumentError, load
+from .machine import Machine
+from .model import Item, SyncClass
+
+ADAPTER = load_adapter("claude")
+OFFICIAL_MARKETPLACES = {"claude-plugins-official", "builtin"}
+HERDR_INSTALL = "herdr integration install claude"
+UNCHECKED = "the marketplace is not confirmed as public"
+_CODE = re.compile(r"^(```|~~~).*?^\1[^\n]*$|`[^`\n]*`", re.DOTALL | re.MULTILINE)
+_IMPORT = re.compile(r"(?<!\S)@(\S+)")
+
+
+def inventory(machine: Machine) -> list[Item] | None:
+    root = ADAPTER.folder(machine)
+    if not root.is_dir():
+        return None
+    items = {(i.path, i.key): i for i in walk_folder(ADAPTER, root)}
+    if not machine.env.get("CLAUDE_CONFIG_DIR"):
+        items |= _state_file(machine)
+    state = root if machine.env.get("CLAUDE_CONFIG_DIR") else machine.home
+    for item in _mcp_servers(state / ".claude.json"):
+        items.pop((item.path, ("mcpServers",)), None)
+        items[item.path, item.key] = item
+    settings = _data(root / "settings.json")
+    for item in (*_hooks(settings, machine), *_plugins(settings)):
+        items.pop((item.path, item.key[:1]), None)
+        items[item.path, item.key] = item
+    for file in _imports(machine, root / "CLAUDE.md"):
+        _reference(items, root, file, "instructions", executable=False)
+    for command in _commands(settings):
+        for file in script_files(command, machine):
+            _reference(items, root, file, "scripts", executable=True)
+    return sorted(items.values(), key=lambda i: (i.path, i.key))
+
+
+def _data(file: Path) -> Mapping:
+    try:
+        return load(file, "json").data
+    except (DocumentError, OSError):
+        return {}  # the walk reports the broken file
+
+
+def _state_file(machine: Machine) -> dict:
+    """`.claude.json` is next to the Claude folder, and not in it, by default."""
+    file = machine.home / ".claude.json"
+    if not file.is_file():
+        return {}
+    rule = find(ADAPTER.paths, (".claude.json",))
+    base = Item("claude", ".claude.json", SyncClass.ASK)
+    return {(i.path, i.key): i for i in walk_file(ADAPTER, file, base, rule)}
+
+
+def _mcp_servers(file: Path) -> Iterator[Item]:
+    data = _data(file)
+    servers = data.get("mcpServers")
+    for name, server in (servers if isinstance(servers, Mapping) else {}).items():
+        cls, note = _mcp_class(server)
+        key = ("mcpServers", name)
+        yield Item("claude", ".claude.json", cls, "mcp", key, note, executable=True)
+    projects = data.get("projects")
+    for path, project in (projects if isinstance(projects, Mapping) else {}).items():
+        servers = project.get("mcpServers") if isinstance(project, Mapping) else None
+        for name in servers if isinstance(servers, Mapping) else {}:
+            key = ("projects", path, "mcpServers", name)
+            note = "belongs to one project"
+            yield Item("claude", ".claude.json", SyncClass.ACCOUNT, "mcp", key, note, True)
+
+
+def _mcp_class(server: object) -> tuple[SyncClass, str]:
+    url = server.get("url") if isinstance(server, Mapping) else None
+    if not url:
+        return SyncClass.SYNC, ""
+    if is_private_host(str(url)):
+        return SyncClass.ACCOUNT, "private host"
+    return SyncClass.ASK, "a remote server can belong to a company account"
+
+
+def is_private_host(url: str) -> bool:
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return True
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        private = (".local", ".internal", ".lan", ".corp", ".home.arpa", ".localhost")
+        return "." not in host or host.endswith(private)
+
+
+def _hooks(settings: Mapping, machine: Machine) -> Iterator[Item]:
+    for key, hook in _hook_entries(settings):
+        owner = any(is_herdr_script(f) for f in script_files(hook.get("command"), machine))
+        item = Item("claude", "settings.json", SyncClass.SYNC, "hooks", key, executable=True)
+        if owner:
+            item = replace(
+                item, cls=SyncClass.REINSTALL, note="managed by Herdr", install=HERDR_INSTALL
+            )
+        yield item
+
+
+def _hook_entries(settings: Mapping) -> Iterator[tuple[tuple[str, ...], Mapping]]:
+    events = settings.get("hooks")
+    for event, groups in (events if isinstance(events, Mapping) else {}).items():
+        for g, group in enumerate(groups if isinstance(groups, list) else []):
+            hooks = group.get("hooks") if isinstance(group, Mapping) else None
+            for h, hook in enumerate(hooks if isinstance(hooks, list) else []):
+                if isinstance(hook, Mapping):
+                    yield ("hooks", event, str(g), "hooks", str(h)), hook
+
+
+def _plugins(settings: Mapping) -> Iterator[Item]:
+    enabled = settings.get("enabledPlugins")
+    for name in enabled if isinstance(enabled, Mapping) else {}:
+        official = name.rpartition("@")[2] in OFFICIAL_MARKETPLACES
+        yield _plugin_item(("enabledPlugins", name), official)
+    known = settings.get("extraKnownMarketplaces")
+    for name in known if isinstance(known, Mapping) else {}:
+        yield _plugin_item(("extraKnownMarketplaces", name), name in OFFICIAL_MARKETPLACES)
+
+
+def _plugin_item(key: tuple[str, ...], public: bool) -> Item:
+    cls = SyncClass.SYNC if public else SyncClass.ACCOUNT
+    note = "" if public else UNCHECKED
+    return Item("claude", "settings.json", cls, "plugins", key, note, executable=True)
+
+
+def _commands(settings: Mapping) -> Iterator[object]:
+    status = settings.get("statusLine")
+    if isinstance(status, Mapping):
+        yield status.get("command")
+    for _, hook in _hook_entries(settings):
+        yield hook.get("command")
+        yield from hook.get("args") or []
+    for name in ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper"):
+        yield settings.get(name)
+
+
+def script_files(command: object, machine: Machine) -> list[Path]:
+    """Files that a command names. The command does not run."""
+    if not isinstance(command, str):
+        return []
+    if machine.os == "windows":
+        command = command.replace("\\", "/")
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    paths = (machine.expand(w) for w in words if "/" in w)
+    return [p for p in paths if p.is_absolute() and _is_file(p)]
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def is_herdr_script(file: Path) -> bool:
+    try:
+        with file.open("rb") as stream:
+            return b"HERDR_INTEGRATION_ID=" in stream.read(2048)
+    except OSError:
+        return False
+
+
+def _imports(machine: Machine, start: Path) -> list[Path]:
+    """Files that `@` imports name, outside code blocks. Loops end by themselves."""
+    found: list[Path] = []
+    queue = [start]
+    while queue:
+        source = queue.pop()
+        try:
+            text = source.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for name in _IMPORT.findall(_CODE.sub("", text)):
+            file = machine.expand(name.rstrip(".,;:)"))
+            file = Path(os.path.normpath(source.parent / file))
+            if _is_file(file) and file != start and file not in found:
+                found.append(file)
+                queue.append(file)
+    return found
+
+
+def _reference(items: dict, root: Path, file: Path, group: str, *, executable: bool) -> None:
+    """Add a file that the configuration names, or improve its unknown entry."""
+    inside = _relative(root, file)
+    if inside is None:
+        note = "outside the Claude folder"
+        path = file.as_posix()
+        items[path, ()] = Item("claude", path, SyncClass.ASK, group, (), note, executable)
+        return
+    owner = next((i for i in items.values() if not i.key and _covers(i.path, inside)), None)
+    if owner is not None and owner.cls is not SyncClass.ASK:
+        return
+    item = Item("claude", inside, SyncClass.SYNC, group, executable=executable)
+    if owner is not None and owner.path == inside:
+        item = replace(item, link_target=owner.link_target)
+    if is_herdr_script(file):
+        item = replace(
+            item, cls=SyncClass.REINSTALL, note="managed by Herdr", install=HERDR_INSTALL
+        )
+    items[inside, ()] = item
+
+
+def _covers(parent: str, path: str) -> bool:
+    return path == parent or path.startswith(parent + "/")
+
+
+def _relative(root: Path, file: Path) -> str | None:
+    pairs = ((root, file), (root.resolve(), file.resolve()))
+    for base, target in pairs:
+        if target.is_relative_to(base):
+            return target.relative_to(base).as_posix()
+    return None

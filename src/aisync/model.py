@@ -1,0 +1,29 @@
+"""Shared types. An Item never holds a configuration value, only its location."""
+
+from dataclasses import asdict, dataclass
+from enum import StrEnum
+
+
+class SyncClass(StrEnum):
+    SYNC = "sync"
+    MACHINE = "machine"
+    ACCOUNT = "account"
+    ASK = "ask"
+    REINSTALL = "reinstall"
+    NEVER = "never"
+
+
+@dataclass(frozen=True)
+class Item:
+    tool: str
+    path: str  # relative to the tool folder, with forward slashes, or absolute if outside
+    cls: SyncClass
+    group: str = "settings"
+    key: tuple[str, ...] = ()  # key path in a JSON or TOML file, empty for a whole file
+    note: str = ""
+    executable: bool = False  # runs code on the target, so a pull needs approval
+    link_target: str = ""
+    install: str = ""  # command that installs a `reinstall` item
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in asdict(self).items() if v not in ("", (), False)}

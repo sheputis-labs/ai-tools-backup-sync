@@ -218,6 +218,7 @@ Styling means Claude Code themes, output styles, and status line, plus Herdr the
 aisync init                 create or connect the repository, name this machine
 aisync setup <source>       set up a new machine, with --guest for a read-only machine
 aisync remove               remove everything that aisync added to this machine
+aisync inventory            list the items and their classes, with no values
 aisync status               show local, remote, and conflicting changes
 aisync check [--target X]   run the analysis only
 aisync resolve              decide each open finding and store the rule
@@ -271,4 +272,4 @@ The first run on the first machine only reads: `init`, `check`, `resolve`. The f
 ## Open Questions
 
 1. Can a clean `HERDR_APP_HOME` produce the default keys without a signed-in window? A test in task 5.4 answers this.
-2. Where do Herdr and the Herdr app keep their files on Windows? Task 2.5 answers this.
+2. Does the Herdr app use `~/.config/herdr-app` on Windows too? Its documentation names no other folder. A test on Windows must confirm it.

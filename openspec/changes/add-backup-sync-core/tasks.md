@@ -1,20 +1,22 @@
 ## 1. Project base
 
-- [ ] 1.1 Create the Python package with uv, ruff, pytest, and the `aisync` command
-- [ ] 1.2 Add a test fixture that builds fake home folders for macOS, Linux, WSL, and Windows
-- [ ] 1.3 Add CI on macOS, Linux, and native Windows, with the full test suite on each
-- [ ] 1.4 Add a license, a gitleaks scan in CI, and a rule that fixtures use invented data only
-- [ ] 1.5 Test the install with uv from the public repository on a machine with no GitHub sign-in
-- [ ] 1.6 Add `aisync doctor` with checks for `git`, `gh`, `gitleaks`, and the keychain
+- [x] 1.1 Create the Python package with uv, ruff, pytest, and the `aisync` command
+- [x] 1.2 Add a test fixture that builds fake home folders for macOS, Linux, WSL, and Windows
+- [x] 1.3 Add CI on macOS, Linux, and native Windows, with the full test suite on each
+- [x] 1.4 Add a gitleaks scan in CI, and a rule that fixtures use invented data only
+- [x] 1.5 Test the install with uv from the public repository on a machine with no GitHub sign-in
+- [x] 1.6 Add `aisync doctor` with checks for `git`, `gh`, `gitleaks`, and the keychain
+- [x] 1.7 Add a license after the owner picks one
 
 ## 2. Inventory
 
-- [ ] 2.1 Define the adapter data format with paths, classes, key rules, and ownership rules
-- [ ] 2.2 Write JSON and TOML readers and writers that keep unknown keys, key order, and TOML comments
-- [ ] 2.3 Write the Claude Code adapter, with imports, referenced scripts, and `synced` folders
-- [ ] 2.4 Write the Herdr adapter, with the FNV-1a check for shipped mods
-- [ ] 2.5 Find where Herdr stores saved SSH machines, and where both Herdr programs keep files on Windows. Update the inventory
-- [ ] 2.6 Test that no `never` item reaches the output, with a fixture full of fake credentials
+- [x] 2.1 Define the adapter data format with paths, classes, key rules, and ownership rules
+- [x] 2.2 Write JSON and TOML readers and writers that keep unknown keys, key order, and TOML comments
+- [x] 2.3 Write the Claude Code adapter, with imports, referenced scripts, and `synced` folders
+- [x] 2.4 Write the Herdr adapter, with the FNV-1a check for shipped mods
+- [x] 2.5 Find where Herdr stores saved SSH machines, and where both Herdr programs keep files on Windows. Update the inventory
+- [x] 2.6 Test that no `never` item reaches the output, with a fixture full of fake credentials
+- [x] 2.7 Add `aisync inventory`, with `--all` and `--json`
 
 ## 3. Rules and rendering
 

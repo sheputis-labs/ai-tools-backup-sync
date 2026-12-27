@@ -1,0 +1,131 @@
+title = "Herdr app"
+
+[root]
+env = "HERDR_APP_HOME"
+default = "~/.config/herdr-app"
+
+[[path]]
+match = "settings.json"
+class = "sync"
+group = "styling"
+note = "can name programs and files"
+executable = true
+
+[[path]]
+match = "keys.json"
+class = "ask"
+group = "keys"
+note = "cannot tell if this shipped file has changes"
+
+[[path]]
+match = "themes/*"
+class = "ask"
+group = "styling"
+note = "cannot tell if this shipped file has changes"
+
+[[path]]
+match = "programs.json"
+class = "sync"
+group = "styling"
+executable = true
+
+[[path]]
+match = "AGENTS.local.md"
+class = "sync"
+group = "instructions"
+
+[[path]]
+match = "shared.json"
+class = "ask"
+keys = "json"
+
+[[path]]
+match = "AGENTS.md"
+class = "never"
+
+[[path]]
+match = "CLAUDE.md"
+class = "never"
+
+[[path]]
+match = "*.d.ts"
+class = "never"
+
+[[path]]
+match = "frame"
+class = "never"
+
+[[path]]
+match = "icons"
+class = "never"
+
+[[path]]
+match = "view.json"
+class = "never"
+
+[[path]]
+match = "window.json"
+class = "never"
+
+[[path]]
+match = "windows.json"
+class = "never"
+
+[[path]]
+match = "seen.json"
+class = "never"
+
+[[path]]
+match = "installed.json"
+class = "never"
+
+[[path]]
+match = "data"
+class = "never"
+
+[[path]]
+match = "telemetry"
+class = "never"
+
+[[path]]
+match = "update-notes*"
+class = "never"
+
+[[path]]
+match = "*.sock"
+class = "never"
+
+[[path]]
+match = "*.error"
+class = "never"
+
+[[path]]
+match = "*.reset-*"
+class = "never"
+
+[[path]]
+match = "*.corrupt-*"
+class = "never"
+
+[[path]]
+match = ".DS_Store"
+class = "never"
+
+# herdr.py compares mods and layouts with installed.json.
+[[path]]
+match = "mods/*"
+class = "ask"
+
+[[path]]
+match = "layouts/*"
+class = "ask"
+
+[[keys."shared.json"]]
+match = ["layout"]
+class = "sync"
+group = "styling"
+
+[[keys."shared.json"]]
+match = ["*"]
+class = "never"
+note = "state of this machine"

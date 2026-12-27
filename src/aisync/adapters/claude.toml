@@ -1,0 +1,439 @@
+title = "Claude Code"
+
+[root]
+env = "CLAUDE_CONFIG_DIR"
+default = "~/.claude"
+
+[[path]]
+match = "CLAUDE.md"
+class = "sync"
+group = "instructions"
+
+[[path]]
+match = "AGENTS.md"
+class = "sync"
+group = "instructions"
+
+[[path]]
+match = "rules/*"
+class = "sync"
+group = "instructions"
+
+[[path]]
+match = "settings.json"
+class = "ask"
+keys = "json"
+
+[[path]]
+match = ".claude.json"
+class = "ask"
+keys = "json"
+
+[[path]]
+match = "keybindings.json"
+class = "sync"
+group = "keys"
+
+[[path]]
+match = "skills/synced"
+class = "never"
+note = "claude.ai supplies these skills"
+
+[[path]]
+match = "skills/.*"
+class = "never"
+
+[[path]]
+match = "skills/*"
+class = "sync"
+group = "skills"
+executable = true
+
+[[path]]
+match = "agents/*"
+class = "sync"
+group = "skills"
+executable = true
+
+[[path]]
+match = "commands/*"
+class = "sync"
+group = "skills"
+executable = true
+
+[[path]]
+match = "workflows/*"
+class = "sync"
+group = "skills"
+executable = true
+
+[[path]]
+match = "output-styles/*"
+class = "sync"
+group = "styling"
+
+[[path]]
+match = "themes/*"
+class = "sync"
+group = "styling"
+
+[[path]]
+match = "dev-mods/*/*"
+class = "sync"
+group = "plugins"
+note = "self-made, exists only on this machine"
+executable = true
+
+[[path]]
+match = "hooks/*"
+class = "ask"
+group = "scripts"
+note = "no setting names this file"
+executable = true
+
+[[path]]
+match = "cc-plugin-*"
+class = "ask"
+group = "plugins"
+note = "data that a mod stored"
+
+[[path]]
+match = "agent-memory/*"
+class = "account"
+group = "memory"
+
+[[path]]
+match = "projects/*/memory"
+class = "account"
+group = "memory"
+
+[[path]]
+match = "projects/*/*"
+class = "never"
+
+[[path]]
+match = "projects/*"
+class = "never"
+
+[[path]]
+match = "plugins/data/*"
+class = "ask"
+group = "plugins"
+note = "data that a plugin stored"
+
+[[path]]
+match = "plugins/store/*"
+class = "ask"
+group = "plugins"
+note = "data that a mod stored"
+
+[[path]]
+match = "plugins/*"
+class = "never"
+note = "settings.json names the plugins"
+
+[[path]]
+match = ".credentials.json*"
+class = "never"
+
+[[path]]
+match = ".DS_Store"
+class = "never"
+
+[[path]]
+match = ".last-*"
+class = "never"
+
+[[path]]
+match = "*.bak*"
+class = "never"
+
+[[path]]
+match = "*.lock"
+class = "never"
+
+[[path]]
+match = "backups"
+class = "never"
+
+[[path]]
+match = "cache"
+class = "never"
+
+[[path]]
+match = "daemon"
+class = "never"
+
+[[path]]
+match = "daemon-*"
+class = "never"
+
+[[path]]
+match = "debug"
+class = "never"
+
+[[path]]
+match = "downloads"
+class = "never"
+
+[[path]]
+match = "file-history"
+class = "never"
+
+[[path]]
+match = "history.jsonl"
+class = "never"
+
+[[path]]
+match = "ide"
+class = "never"
+
+[[path]]
+match = "jobs"
+class = "never"
+
+[[path]]
+match = "logs"
+class = "never"
+
+[[path]]
+match = "mcp-needs-auth-cache.json"
+class = "never"
+
+[[path]]
+match = "paste-cache"
+class = "never"
+
+[[path]]
+match = "plans"
+class = "never"
+
+[[path]]
+match = "session-env"
+class = "never"
+
+[[path]]
+match = "sessions"
+class = "never"
+
+[[path]]
+match = "shell-snapshots"
+class = "never"
+
+[[path]]
+match = "state"
+class = "never"
+
+[[path]]
+match = "stats-cache.json"
+class = "never"
+
+[[path]]
+match = "statsig"
+class = "never"
+
+[[path]]
+match = "tasks"
+class = "never"
+
+[[path]]
+match = "teams"
+class = "never"
+
+[[path]]
+match = "telemetry"
+class = "never"
+
+[[path]]
+match = "todos"
+class = "never"
+
+[[path]]
+match = "usage-data"
+class = "never"
+
+[[path]]
+match = "rm-guard"
+class = "never"
+
+[[keys."settings.json"]]
+match = ["$schema"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["model"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["effortLevel"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["attribution"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["includeCoAuthoredBy"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["language"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["cleanupPeriodDays"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["switchModelsOnFlag"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["agentPushNotifEnabled"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["alwaysThinkingEnabled"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["autoMemoryEnabled"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["modelSettings", "*"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["theme"]
+class = "sync"
+group = "styling"
+
+[[keys."settings.json"]]
+match = ["tui"]
+class = "sync"
+group = "styling"
+
+[[keys."settings.json"]]
+match = ["outputStyle"]
+class = "sync"
+group = "styling"
+
+[[keys."settings.json"]]
+match = ["statusLine"]
+class = "sync"
+group = "styling"
+executable = true
+
+[[keys."settings.json"]]
+match = ["permissions"]
+class = "sync"
+note = "changes what the agent can do"
+executable = true
+
+[[keys."settings.json"]]
+match = ["apiKeyHelper"]
+class = "sync"
+executable = true
+
+[[keys."settings.json"]]
+match = ["awsAuthRefresh"]
+class = "sync"
+executable = true
+
+[[keys."settings.json"]]
+match = ["awsCredentialExport"]
+class = "sync"
+executable = true
+
+[[keys."settings.json"]]
+match = ["otelHeadersHelper"]
+class = "sync"
+executable = true
+
+[[keys."settings.json"]]
+match = ["autoMode"]
+class = "account"
+note = "describes the environment of the user"
+
+[[keys."settings.json"]]
+match = ["env", "*TOKEN*"]
+class = "ask"
+note = "the name suggests a secret"
+
+[[keys."settings.json"]]
+match = ["env", "*SECRET*"]
+class = "ask"
+note = "the name suggests a secret"
+
+[[keys."settings.json"]]
+match = ["env", "*PASSWORD*"]
+class = "ask"
+note = "the name suggests a secret"
+
+[[keys."settings.json"]]
+match = ["env", "*API_KEY*"]
+class = "ask"
+note = "the name suggests a secret"
+
+[[keys."settings.json"]]
+match = ["env", "*CREDENTIAL*"]
+class = "ask"
+note = "the name suggests a secret"
+
+[[keys."settings.json"]]
+match = ["env", "OTEL_*"]
+class = "account"
+note = "endpoint or telemetry target"
+
+[[keys."settings.json"]]
+match = ["env", "CLAUDE_CODE_ENABLE_TELEMETRY"]
+class = "account"
+note = "endpoint or telemetry target"
+
+[[keys."settings.json"]]
+match = ["env", "*_URL"]
+class = "account"
+note = "endpoint or telemetry target"
+
+[[keys."settings.json"]]
+match = ["env", "*_ENDPOINT"]
+class = "account"
+note = "endpoint or telemetry target"
+
+[[keys."settings.json"]]
+match = ["env", "*_PROXY"]
+class = "account"
+note = "endpoint or telemetry target"
+
+[[keys."settings.json"]]
+match = ["env", "*_proxy"]
+class = "account"
+note = "endpoint or telemetry target"
+
+[[keys."settings.json"]]
+match = ["env", "CLAUDE_CODE_*"]
+class = "sync"
+
+[[keys."settings.json"]]
+match = ["env", "DISABLE_*"]
+class = "sync"
+
+[[keys.".claude.json"]]
+match = ["theme"]
+class = "sync"
+group = "styling"
+
+[[keys.".claude.json"]]
+match = ["editorMode"]
+class = "sync"
+group = "keys"
+
+[[keys.".claude.json"]]
+match = ["projects"]
+class = "never"
+note = "trust choices and history"
+
+[[keys.".claude.json"]]
+match = ["*"]
+class = "never"
