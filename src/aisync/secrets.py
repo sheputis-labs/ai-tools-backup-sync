@@ -28,6 +28,14 @@ _NAME = re.compile(
 )
 # These names can also mean a key of the keyboard, or a table. So the value counts too.
 _MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I)
+# In a file with any meaning, `tokenizer` and `password_field` are normal names. So there the
+# name must end like this, or the value must hold a long part with letters and digits.
+_SURE = re.compile(
+    r"(?:passw(?:or)?d|passphrase|secret|credential|(?:api|access|private|secret)[_-]?key"
+    r"|(?:access|auth|bearer|refresh|api)[_-]?token)$",
+    re.I,
+)
+_RANDOM = re.compile(r"(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{12,}", re.I)
 _CHORD = re.compile(
     r"(?:(?:ctrl|control|alt|opt|option|cmd|command|super|meta|shift|hyper|prefix|leader|win|mod"
     r"|<\w+>)[ +-])+\S{1,12}",
@@ -161,7 +169,9 @@ def in_file(piece: Piece) -> Iterator[tuple[Piece, str, str]]:
     for leaf, value, source in _in_pieces(
         [replace(piece, text=t, key=k) for k, t in strings(data)]
     ):
-        if source != "key name" or not _harmless(value):
+        plain = _harmless(value) or value.startswith("{")
+        likely = _SURE.search(leaf.key[-1]) or _RANDOM.search(value)
+        if source != "key name" or (likely and not plain):
             yield leaf, value, source
 
 

@@ -36,7 +36,7 @@ Status, check, undo, and export SHALL work without a network connection.
 - **THEN** status shows local changes and the time of the last fetch
 
 ### Requirement: Separate private repository
-The system SHALL keep opted-in account items, machine values, machine profiles, and the vault in a second private repository. It SHALL create this repository only after an opt-in. The system MUST NOT write any of this content to the portable repository. An exception is an item that the user pushed before it became an account item, see "Old copies of account items".
+The system SHALL keep opted-in account items, machine values, machine profiles, and the vault in a second private repository. It SHALL create this repository only if the user asks for it, with an opt-in or with `aisync init --private`. The system MUST NOT write any of this content to the portable repository. An exception is an item that the user pushed before it became an account item, see "Old copies of account items".
 
 #### Scenario: First opt-in
 - **WHEN** the user opts in one memory folder and no second repository exists

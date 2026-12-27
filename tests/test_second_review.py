@@ -369,6 +369,43 @@ def test_a_herdr_command_with_a_key(box):  # noqa: F811
     assert not [f for f in findings(one) if f.check == "secret"]
 
 
+def test_plain_values_in_a_file_are_no_secrets(box):  # noqa: F811
+    one = box("one")
+    words = {
+        "tokenizer": "cl100k_base",
+        "auth": "bearerAuth",
+        "token_type": "at+jwt",
+        "password_field": "input#password",
+        "key": "customer_id_12345",
+        "token": "{color.primary.500}",
+    }
+    one.write(".claude/skills/x/c.json", words)
+    one.write(".claude/skills/x/SKILL.md", "text\n")
+    assert not [f.message for f in findings(one) if f.check == "secret"]
+
+
+@pytest.mark.parametrize("name", ["password", "client_secret", "apiKey", "deploy_token"])
+def test_a_real_value_in_a_file_is_a_secret(box, name):  # noqa: F811
+    one = box("one")
+    one.write(".claude/skills/x/c.json", {name: "hunter2abcdef"})
+    assert [f for f in findings(one) if f.check == "secret"]
+
+
+def test_a_new_permission_mode_asks_each_time():
+    old, new = State(), State()
+    unit = (SETTINGS, ("permissions",))
+    new.put(unit, {"defaultMode": "bypassPermissions"})
+    assert policy.takes_guard_away(old, new, unit)
+    new.put(unit, {"deny": ["Bash(rm:*)"]})
+    assert not policy.takes_guard_away(old, new, unit)
+
+
+def test_a_broken_file_of_key_bindings_is_a_finding(box):  # noqa: F811
+    one = box("one")
+    one.write(".claude/keybindings.json", "{")
+    assert [f.check for f in findings(one)] == ["syntax"]
+
+
 # 14: hosts of one network.
 
 

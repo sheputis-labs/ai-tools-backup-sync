@@ -110,7 +110,7 @@ def _mcp_servers(file: Path) -> Iterator[Item]:
             yield Item("claude", ".claude.json", SyncClass.ACCOUNT, "mcp", key, note, True)
 
 
-_REMOTE_SHELL = re.compile(r"(?:^|[\s/])(?:ssh|mosh)(?:\.exe)?(?:\s|$)", re.I)
+_REMOTE_SHELL = re.compile(r"(?:^|[\s/])(?:autossh|ssh|mosh)(?:\.exe)?(?:\s|$)", re.I)
 
 
 def mcp_class(server: object) -> tuple[SyncClass, str]:

@@ -13,7 +13,7 @@ from . import checks, extensions
 from .adapter import load_adapter
 from .claude import mcp_class
 from .content import Piece, files_of, left_out, names_of, pieces, value_of
-from .documents import DocumentError, parse, strings
+from .documents import DocumentError, load, parse, strings
 from .extensions import read_json
 from .findings import SYSTEMS, Finding, Severity
 from .herdr import app_fonts
@@ -24,7 +24,7 @@ from .markers import collect_markers, marker_pattern
 from .model import Item, SyncClass
 from .secrets import Placeholders, Scan, Scanner, Secret, gitleaks, masked, scan_items
 from .shell import commands_of
-from .state import Blob
+from .state import Blob, is_data, kind_of
 from .store import Decision, Profile, Store, fingerprint
 from .variables import Variables
 
@@ -85,6 +85,9 @@ def analyze(
             report.local_only.append(item)
         if item.error or not mine(item):
             continue
+        if not item.key and is_data(item.file) and (error := _broken(machine, item)):
+            found.append(Finding("syntax", Severity.BLOCK, item, error, error, proposal="repair"))
+            continue
         report.checked += 1
         parts = list(pieces(machine, item))
         groups.append((item, parts))
@@ -140,6 +143,17 @@ def analyze(
     found += _versions(items, machine, profiles, which)
     _sort(report, store, _for_targets(found, targets, profiles))
     return report
+
+
+def _broken(machine: Machine, item: Item) -> str:
+    """A file that syncs as a whole, for example `keybindings.json`, has no walk before."""
+    try:
+        load(locate(machine, item), kind_of(item.file))
+    except DocumentError as error:
+        return str(error)
+    except OSError:
+        return "cannot read the file"
+    return ""
 
 
 def arriving(

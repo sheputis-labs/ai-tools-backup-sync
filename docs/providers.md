@@ -117,6 +117,7 @@ This applies to all three tools.
 
 - The repository gets a placeholder such as `${aisync:secret:NAME}`, and never the value. The value stays in the keychain of the machine. Without a keychain, it goes to a file that only you can read.
 - The tool looks at key names, MCP `env`, `headers`, arguments, and web addresses. It does this also in complete JSON and TOML files, for example in the `.mcp.json` of a plugin. It also runs `gitleaks` on all text. Without `gitleaks`, a push stops.
+- In a complete JSON or TOML file, for example of a skill, the name must be clear, such as `password`, or the value must look random. A name such as `tokenizer` is fine.
 - In MCP `env`, plain words such as `us-east-1` or `production` are not secrets, unless the name says so. All other values get a placeholder.
 - No detection is complete. Read the plan of the first push.
 - A secret in plain text, for example in `CLAUDE.md`, stops the push until you decide.

@@ -215,7 +215,10 @@ def takes_guard_away(old: State, new: State, unit: Address) -> bool:
         if file != "claude/settings.json" or key[0] not in _GUARDS:
             return False
         before, after = old.get(unit), new.get(unit)
-        if before is MISSING or equal(before, after) or key[-1] in _GRANTS:
+        if before is MISSING:
+            off = isinstance(after, Mapping) and after.get("enabled") is False
+            return _mode(after) not in (None, "default", "plan") or (key[0] == "sandbox" and off)
+        if equal(before, after) or key[-1] in _GRANTS:
             return False
         # A change of the sandbox or of the mode can remove a limit without a missing entry.
         return key[0] == "sandbox" or _lost(before, after) or _mode(before) != _mode(after)
