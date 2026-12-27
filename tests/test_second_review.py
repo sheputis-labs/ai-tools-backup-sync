@@ -266,6 +266,42 @@ def test_a_rename_in_another_case(pair, origin, old, new):  # noqa: F811
     assert (two.home / old).read_text("utf-8").strip() == text.decode().strip()
 
 
+def test_a_renamed_skill_in_a_folder_with_other_files(pair, origin):  # noqa: F811
+    one, two = pair
+    one.write(".claude/skills/Tool/SKILL.md", "text\n")
+    one.push()
+    two.pull()
+    two.write(".claude/skills/Tool/.DS_Store", "x")
+    old = one.home / ".claude/skills/Tool"
+    (old / "SKILL.md").unlink()
+    old.rmdir()
+    one.write(".claude/skills/tool/SKILL.md", "text\n")
+    one.push()
+    two.pull()
+    assert "tool" in os.listdir(two.home / ".claude/skills")
+    assert two.push().written == []
+    assert "base/claude/skills/tool/SKILL.md" in tree(origin)
+
+
+def test_a_renamed_skill_stays_until_its_new_name_is_approved(pair):  # noqa: F811
+    one, two = pair
+    one.write(".claude/skills/Tool/SKILL.md", "text\n")
+    one.push()
+    two.pull()
+    old = one.home / ".claude/skills/Tool"
+    (old / "SKILL.md").unlink()
+    old.rmdir()
+    one.write(".claude/skills/tool/SKILL.md", "other text\n")
+    one.push()
+    two.interactive = False
+    result = two.pull(yes=True)
+    assert ("claude/skills/Tool", ()) in result.left
+    assert (two.home / ".claude/skills/Tool/SKILL.md").read_text("utf-8") == "text\n"
+    two.interactive = True
+    two.pull()
+    assert (two.home / ".claude/skills/tool/SKILL.md").read_text("utf-8") == "other text\n"
+
+
 # N1: the copy in the repository goes, and the item of this machine stays.
 
 
@@ -348,6 +384,26 @@ def test_a_secret_that_is_a_plain_word(pair, origin):  # noqa: F811
     assert "base/claude/skills/hunter2abc/SKILL.md" in tree(origin)
 
 
+def test_forget_names_the_items_that_hold_the_value(pair, origin):  # noqa: F811
+    """Without the stored value, the text of the user goes out as it is."""
+    one, _ = pair
+    store = Store.open(one.machine)
+    secrets = SecretStore(store.folder)
+    secrets.put("DB_PASS", "hunter2abcXY")
+    one.write(".claude/CLAUDE.md", "The password is hunter2abcXY\n")
+    one.push()
+    assert b"hunter2" not in b"".join(tree(origin).values())
+    said: list[str] = []
+
+    def places(value: str) -> list[str]:
+        return secretcli.holders(one.machine, store, value)
+
+    assert secretcli.forget(secrets, "DB_PASS", lambda _: "n", said.append, places) == 1
+    text = "\n".join(said)
+    assert "claude/CLAUDE.md" in text and "plain text" in text and "hunter2" not in text
+    assert secrets.get("DB_PASS") == "hunter2abcXY"
+
+
 def test_a_marker_that_is_a_word_of_aisync(box, origin):  # noqa: F811
     one = box("one")
     store = Store.open(one.machine)
@@ -378,13 +434,25 @@ def test_plain_values_in_a_file_are_no_secrets(box):  # noqa: F811
         "password_field": "input#password",
         "key": "customer_id_12345",
         "token": "{color.primary.500}",
+        "credentials": "include",
     }
     one.write(".claude/skills/x/c.json", words)
     one.write(".claude/skills/x/SKILL.md", "text\n")
     assert not [f.message for f in findings(one) if f.check == "secret"]
 
 
-@pytest.mark.parametrize("name", ["password", "client_secret", "apiKey", "deploy_token"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "password",
+        "client_secret",
+        "apiKey",
+        "deploy_token",
+        "db_pwd",
+        "license_key",
+        "passwordValue",
+    ],
+)
 def test_a_real_value_in_a_file_is_a_secret(box, name):  # noqa: F811
     one = box("one")
     one.write(".claude/skills/x/c.json", {name: "hunter2abcdef"})
@@ -427,7 +495,8 @@ def test_a_private_host_in_any_form(args):
 
 def test_other_addresses_of_a_server():
     assert mcp_class({"command": "x", "args": ["POSTGRES://db.example.com"]})[0] is SyncClass.ASK
-    assert mcp_class({"command": "x", "args": ["file:///usr/share/x"]})[0] is SyncClass.SYNC
+    for path in ("file:///usr/share/x", "sqlite:///data.db", "unix:///var/run/docker.sock"):
+        assert mcp_class({"command": "x", "args": [path]})[0] is SyncClass.SYNC
 
 
 @pytest.mark.parametrize(

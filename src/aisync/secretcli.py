@@ -9,6 +9,10 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import vault as vaults
+from .content import pieces
+from .inventory import collect
+from .machine import Machine
+from .model import SyncClass
 from .private import write_private
 from .secrets import needed
 from .secretstore import SecretStore
@@ -85,11 +89,33 @@ def show(store: Store, secrets: SecretStore, say=print) -> int:
     return 0
 
 
-def forget(secrets: SecretStore, name: str, ask: Callable[[str], str] = input, say=print) -> int:
+def holders(machine: Machine, store: Store, value: str) -> list[str]:
+    """The items that a push sends and that hold this value."""
+    items = [i for group in collect(machine).values() for i in store.apply(group or [])]
+    sent = (i for i in items if i.cls is SyncClass.SYNC and not i.error)
+    return [i.place for i in sent if any(value in p.text for p in pieces(machine, i))]
+
+
+def forget(
+    secrets: SecretStore,
+    name: str,
+    ask: Callable[[str], str] = input,
+    say=print,
+    places: Callable[[str], list[str]] = lambda value: [],
+) -> int:
     """Remove a value that is no secret, or that this machine does not need."""
     if name not in secrets.purposes and name not in secrets.in_file:
         say("There is no secret with this name. For the names, run: aisync secrets list")
         return 1
+    value = secrets.get(name)
+    if value is None:
+        say("The keychain does not give the value, so aisync cannot search for it in your files.")
+    elif found := places(value):
+        say("These items hold the value. Without the stored value, the next push can send it as")
+        say("plain text:")
+        for place in found:
+            say(f"  {place}")
+        say("If the value is a secret, answer n, and remove it from these items first.")
     if ask(f"Remove the stored value of {name} from this machine? [y/N] ").strip().lower() != "y":
         return 1
     secrets.delete(name)

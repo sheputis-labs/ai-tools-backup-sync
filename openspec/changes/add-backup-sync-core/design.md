@@ -239,7 +239,7 @@ Somebody who can write to the repository, or an error on another machine, must n
 - A shared rule can hold an item back, but it cannot make an item sync that is local or unknown by default. The user confirms this one time on each machine. The confirmation is in the local state. A pull confirms an unknown item by itself if the user accepted its content in the plan. The rules of the private repository have the same limit.
 - A shared rule cannot accept a secret, a marker, or a machine value. A hash of a short secret is also easy to guess, so it does not go to the repository.
 - A shared rule never names an item that stays local, or a marker.
-- A setting from another machine can name any file. So a file outside the tool folder never syncs before the user picks a class for it on this machine. A file in the tool folder that is unknown, and that only a pulled setting names, waits for the same answer.
+- A setting from another machine can name any file. So a file outside the tool folder never syncs before the user picks a class for it on this machine. A file in the tool folder that is unknown, that is there at the time of the pull, and that only a pulled setting names, waits for the same answer.
 - A pull never deletes a file outside the tool folder. It never replaces something that the comparison did not see.
 
 The last check of a push reads the final files, their names, and the rules. It searches them for stored secrets and markers, so an error in an earlier step does not reach the repository.

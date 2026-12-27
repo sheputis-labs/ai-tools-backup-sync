@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -52,7 +52,7 @@ from .live import (
 from .machine import Machine
 from .merge import Conflict, Merged, merge3, merge_text, whole_folders
 from .model import Item, SyncClass
-from .policy import default_class, label, takes_guard_away, unit_needs_approval, unit_of
+from .policy import default_class, folded, label, takes_guard_away, unit_needs_approval, unit_of
 from .private import write_private
 from .remote import Remote
 from .repository import BehindError, Repository, Tree
@@ -534,6 +534,12 @@ class Engine:
             if reason:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
+        # The old name of an item stays until its new name in another case can arrive.
+        held = {folded(file) for file, key in result.left if not key}
+        for unit in [u for u in wanted if not u[1] and not _files(target, u)]:
+            if folded(unit[0]) in held:
+                wanted.remove(unit)
+                self._leave(result, view, target, base, unit, "its new name did not arrive")
         before = self._sent_files()
         self._write(view, writer, base, wanted, result)
         for unit in units(result.written):
@@ -932,6 +938,8 @@ class Engine:
                 execute(write, snapshot, copies)
                 if file in renamed:
                     _drop_empty(write.path.parent, len(file.split("/")) - 2)
+                elif writer.renamed(file):
+                    _name_folders(write.path, file.split("/")[1:])
                 result.written += files[file]
             except WriteError as error:
                 for address in files[file]:
@@ -1350,6 +1358,16 @@ def _drop_empty(folder: Path, most: int) -> None:
             parent.rmdir()
         except OSError:
             return
+
+
+def _name_folders(path: Path, parts: list[str]) -> None:
+    """A folder with other files keeps its old name, so it gets the new form here."""
+    for parent, name in zip(path.parents, reversed(parts[:-1]), strict=False):
+        with suppress(OSError):
+            names = os.listdir(parent.parent)
+            old = [n for n in names if folded(n) == folded(name)]
+            if name not in names and len(old) == 1:
+                (parent.parent / old[0]).rename(parent.parent / name)
 
 
 def clean(text: str) -> str:

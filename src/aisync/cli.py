@@ -5,6 +5,7 @@ import json
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from . import __version__, secretcli
@@ -389,7 +390,8 @@ def run_secrets(args: argparse.Namespace) -> int:
     secretcli.require_terminal()
     if args.action == "forget":
         with _engine().lock():
-            return secretcli.forget(secrets, args.name)
+            search = partial(secretcli.holders, machine, store)
+            return secretcli.forget(secrets, args.name, places=search)
     if args.action == "fill":
         return 1 if secretcli.fill(store, secrets) else 0
     if args.action == "change-password":
