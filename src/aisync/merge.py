@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .programs import required
 from .state import MISSING, Address, Blob, State, covers, equal, is_data
 
 _RULE_LISTS = {"allow", "deny", "ask", "additionalDirectories"}
@@ -154,7 +155,7 @@ def merge_text(base: str, local: str, remote: str) -> tuple[str, bool]:
         labels = [
             part for name in ("this machine", "last sync", "repository") for part in ("-L", name)
         ]
-        command = ["git", "merge-file", "-p", *labels, *names]
+        command = [required("git"), "merge-file", "-p", *labels, *names]
         result = subprocess.run(command, capture_output=True, timeout=60, check=False, cwd=folder)
     if not 0 <= result.returncode < 128:
         return local, False

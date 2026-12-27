@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .programs import required
+
 
 def write_private(file: Path, content: bytes) -> None:
     """Replace the file in one step. The content is never readable for other users."""
@@ -24,7 +26,7 @@ def write_private(file: Path, content: bytes) -> None:
 def restrict(name: str) -> None:
     """Remove the inherited access list, and allow this account only."""
     user = f"{os.environ.get('USERDOMAIN', '.')}\\{os.environ['USERNAME']}"
-    command = ["icacls", name, "/inheritance:r", "/grant:r", f"{user}:F"]
+    command = [required("icacls"), name, "/inheritance:r", "/grant:r", f"{user}:F"]
     result = subprocess.run(command, capture_output=True, timeout=30, check=False)
     if result.returncode:
         raise PermissionError("cannot limit the access to a private file")

@@ -107,7 +107,7 @@ def test_no_notice_without_a_repository(pair, tmp_path):  # noqa: F811
 def test_the_command_prints_one_object_or_nothing(pair, monkeypatch, capsys):  # noqa: F811
     one, _ = pair
     started = []
-    monkeypatch.setattr(notice, "fetch_later", lambda: started.append(1))
+    monkeypatch.setattr(notice, "fetch_later", lambda folder: started.append(1))
     monkeypatch.setattr(cli, "_engines", lambda: iter([one.engine()]))
     assert cli.main(["notice"]) == 0 and capsys.readouterr().out == ""
     assert not started, "the last fetch is new"
@@ -125,11 +125,12 @@ def test_the_command_prints_one_object_or_nothing(pair, monkeypatch, capsys):  #
     assert capsys.readouterr() == ("", "")
 
 
-def test_the_fetch_runs_in_its_own_process(pair, monkeypatch):  # noqa: F811
+def test_the_fetch_runs_in_its_own_process(pair, tmp_path, monkeypatch):  # noqa: F811
     calls = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append((a[0], k)))
-    notice.fetch_later()
+    notice.fetch_later(tmp_path)
     command, options = calls[0]
+    assert "-I" in command and options["cwd"] == tmp_path
     assert command[-2:] == ["notice", "--fetch"]
     assert options["stdout"] == options["stdin"] == options["stderr"] == subprocess.DEVNULL
     assert ("creationflags" in options) if os.name == "nt" else options["start_new_session"]
@@ -144,6 +145,37 @@ def test_the_fetch_runs_in_its_own_process(pair, monkeypatch):  # noqa: F811
     with pytest.raises(RepositoryError):
         repository.fetch()
     assert repository.last_fetch == last  # a failed fetch is no news
+
+
+def test_a_foreign_project_cannot_start_code(tmp_path, monkeypatch):
+    """The session starts in the folder of a project that can hold any file."""
+    project, state = tmp_path / "project", tmp_path / "state"
+    state.mkdir()
+    trap = f"open({str(tmp_path / 'trap')!r}, 'w').close()\n"
+    for name in ("aisync/__init__.py", "json.py", "argparse.py", "sitecustomize.py"):
+        file = project / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(trap)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PYTHONPATH", str(project))
+    monkeypatch.setenv("AISYNC_STATE", str(state))
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    assert notice.fetch_later(state).wait(60) == 0
+    assert not (tmp_path / "trap").exists()
+
+
+def test_an_agent_cannot_remove_limits_or_add_a_role(box, monkeypatch, capsys):  # noqa: F811
+    one = box("one")
+    one.settings(permissions={"deny": ["Bash(rm:*)"]})
+    monkeypatch.setattr(cli, "_machine", lambda: one.machine)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert cli.main(["remove", "--yes"]) == 2
+    assert "not through an agent" in capsys.readouterr().err
+    assert one.engine().store.folder.is_dir()
+    assert cli.main(["role", "personal"]) == 2
+    assert not one.engine().store.local.roles
+    assert cli.main(["role"]) == 0
 
 
 def test_an_agent_cannot_send_an_account_item(box, monkeypatch, capsys):  # noqa: F811

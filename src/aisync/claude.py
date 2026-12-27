@@ -14,7 +14,7 @@ from .adapter import find, load_adapter, walk_file, walk_folder
 from .documents import DocumentError, load, readable, strings
 from .machine import Machine
 from .model import Item, SyncClass
-from .visibility import PRIVATE_NAME, address
+from .visibility import PRIVATE_NAME, address, private_host
 
 ADAPTER = load_adapter("claude")
 # Marketplaces that each machine has: the official one, the built-in one, and the skills folder.
@@ -119,7 +119,7 @@ def mcp_class(server: object) -> tuple[SyncClass, str]:
     if isinstance(url, str) and not list(_addresses(url)):
         addresses.append(url)  # a variable, or no `https://`, so nobody can tell the host
     texts = [text for _, text in strings(parts)]
-    if any(is_private_host(a) for a in addresses) or any(PRIVATE_NAME.search(t) for t in texts):
+    if any(is_private_host(a) for a in addresses) or any(map(private_host, texts)):
         return SyncClass.ACCOUNT, "private host"
     started = [t for name in ("command", "args") for _, t in strings(parts.get(name))]
     if any(_REMOTE_SHELL.search(t) for t in started):

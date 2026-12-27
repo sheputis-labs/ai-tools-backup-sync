@@ -29,6 +29,14 @@ The plugin MUST NOT approve executable content, conflicts, or `block` findings f
 - **WHEN** an agent runs `aisync pull` in a terminal that it controls
 - **THEN** the CLI asks nothing and leaves out each item that needs an answer
 
+#### Scenario: Agent removes aisync
+- **WHEN** an agent runs `aisync remove`, also with `--yes`
+- **THEN** the CLI refuses, because the earlier files can have fewer limits for the agent
+
+#### Scenario: Session in a foreign project
+- **WHEN** a session starts in a project folder that holds a Python module with the name `aisync` or `json`
+- **THEN** the hook does not run code from that folder
+
 #### Scenario: Agent changes a class so that an item can leave the machine
 - **WHEN** an agent runs `aisync classify` with the class `sync` or `machine` for an item with another class
 - **THEN** the CLI refuses, and says that the user must run the command in a terminal

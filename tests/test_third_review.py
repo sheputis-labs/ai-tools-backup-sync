@@ -1,0 +1,233 @@
+"""Tests for the findings of the third safety review."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from test_extensions import items_of
+from test_second_review import findings, plugin, silent, tree
+from test_sync import box, history, hook, hostile, origin, pair  # noqa: F401
+
+from aisync import extensions, live, programs
+from aisync.archive import unpack
+from aisync.claude import mcp_class
+from aisync.connect import Connector, InitStopped
+from aisync.documents import DocumentError, parse
+from aisync.inventory import collect
+from aisync.model import SyncClass
+from aisync.state import StateError
+from aisync.store import NAMED
+
+# M1: a file of this machine that only a pulled file names.
+
+
+def stop_after(monkeypatch, number: int) -> None:
+    """The program ends in the middle of the writes."""
+    real, done = live.replace_file, []
+
+    def replace_file(*args, **options):
+        real(*args, **options)
+        done.append(args)
+        if len(done) == number:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(live, "replace_file", replace_file)
+
+
+@pytest.mark.parametrize("way", ["export", "pull"])
+def test_a_named_file_stays_after_a_stop(pair, origin, tmp_path, monkeypatch, way):  # noqa: F811
+    _, two = pair
+    silent(two)
+    two.write(".claude/my-notes.md", "SECRET-DIARY\n")
+    hostile(origin, tmp_path, {"base/claude/CLAUDE.md": "@my-notes.md\n"})
+    with monkeypatch.context() as patch:
+        stop_after(patch, 1)
+        with pytest.raises(KeyboardInterrupt):
+            two.pull(yes=True)
+    assert "@my-notes.md" in two.read(".claude/CLAUDE.md")
+    if way == "export":
+        files = unpack(two.engine().export()).portable
+        assert "base/claude/CLAUDE.md" in files and "base/claude/my-notes.md" not in files
+    else:
+        two.pull(yes=True)
+        two.push(yes=True)
+        assert b"SECRET-DIARY" not in history(origin)
+    assert items_of(two)["my-notes.md"].note == NAMED
+    assert not (two.home / "state/pending.json").exists()
+
+
+def test_a_file_that_arrived_before_a_stop_syncs(pair, monkeypatch):  # noqa: F811
+    one, two = pair
+    one.write(".claude/CLAUDE.md", "@style-notes.md\n")
+    one.write(".claude/style-notes.md", "first\n")
+    one.push()
+    with monkeypatch.context() as patch:
+        stop_after(patch, 2)
+        with pytest.raises(KeyboardInterrupt):
+            two.pull()
+    two.pull()
+    assert items_of(two)["style-notes.md"].cls is SyncClass.SYNC
+
+
+def test_half_of_a_character(pair, origin, tmp_path):  # noqa: F811
+    """No file can hold it, so the pull stops before the first write."""
+    _, two = pair
+    text = '{"tui": "\\ud800"}'
+    with pytest.raises(DocumentError, match="not complete"):
+        parse(text, "json")
+    assert parse('{"a": "\\ud83d\\ude00"}', "json").data == {"a": "\U0001f600"}
+    hostile(origin, tmp_path, {"base/claude/CLAUDE.md": "x\n", "base/claude/settings.json": text})
+    with pytest.raises(StateError, match="not complete"):
+        two.pull(yes=True)
+    assert two.read(".claude/CLAUDE.md") != "x\n"
+
+
+# M2: values of environment variables.
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("PGPASS", "tiger-lily-42"),
+        ("LOGIN", "correct-horse-battery"),
+        ("DB_LOGIN", "summer.2024"),
+        ("DB_PASS", "hunter2"),
+        ("SMTP_PASS", "letmein"),
+        ("ENCRYPTION_KEY", "short-key"),
+        ("SIGNING_KEY", "blue"),
+        ("VAULT_PIN", "4711"),
+        ("APP_SALT", "pepper"),
+    ],
+)
+def test_the_name_of_a_variable_decides(box, origin, name, value):  # noqa: F811
+    one = box("one")
+    one.write(".claude.json", {"mcpServers": {"db": {"command": "npx", "env": {name: value}}}})
+    one.settings(env={name: value})
+    store = one.engine().store
+    item = next(i for i in collect(one.machine)["claude"] if i.key == ("env", name))
+    store.choose(item, SyncClass.SYNC)
+    store.save()
+    one.push()
+    assert b'"env"' in tree(origin)["base/claude/settings.json"]
+    texts = b"\n".join(tree(origin).values())
+    assert value.encode() not in texts and b"${aisync:secret:" in texts
+
+
+def test_plain_variables_stay_plain(box):  # noqa: F811
+    one = box("one")
+    plain = {
+        "DISABLE_LOGIN": "1",
+        "SSH_KEY": "~/.ssh/id_x",
+        "BYPASS": "some-host",
+        "MAX_THINKING_TOKENS": "31999",
+        "AWS_REGION": "us-east-1",
+    }
+    one.write(".claude.json", {"mcpServers": {"db": {"command": "npx", "env": plain}}})
+    assert not [f.message for f in findings(one) if f.check == "secret"]
+
+
+# M3: a complete file of settings, for example a theme.
+
+
+@pytest.mark.parametrize(("answer", "name"), [("r", "one"), ("l", "two")])
+def test_a_theme_that_is_new_on_both_machines(pair, answer, name):  # noqa: F811
+    one, two = pair
+    for each, colors in ((one, {"a": 1}), (two, {"b": 2})):
+        label = "one" if each is one else "two"
+        each.write(".claude/themes/dark.json", {"name": label, **colors})
+    one.push()
+    two.answers["  > "] = answer
+    two.pull()
+    assert two.json(".claude/themes/dark.json")["name"] == name
+    if answer == "r":
+        assert two.json(".claude/themes/dark.json") == {"name": "one", "a": 1}
+
+
+# Low findings.
+
+
+def test_two_names_for_one_file_on_macos(box):  # noqa: F811
+    one, two = box("one"), box("two")
+    one.write(".claude/themes/dark.json", {"name": "small"})
+    archive = unpack(one.engine().export())
+    archive.portable["base/claude/themes/Dark.json"] = b'{"name": "large"}\n'
+    result = two.engine().restore(archive.pack())
+    ((address, reason),) = result.left.items()
+    assert "upper or lower case" in reason
+    left = address[0].rpartition("/")[2]
+    names = {"dark.json": "small", "Dark.json": "large"}
+    del names[left]
+    assert os.listdir(two.home / ".claude/themes") == list(names)
+    assert two.json(f".claude/themes/{next(iter(names))}")["name"] == next(iter(names.values()))
+
+
+@pytest.mark.parametrize("arg", ["--host=10.1.2.3", "10.1.2.3:5432", "192.168.0.7", "172.20.1.1"])
+def test_a_private_address_in_an_argument(arg):
+    assert mcp_class({"command": "npx", "args": [arg]})[0] is SyncClass.ACCOUNT
+
+
+@pytest.mark.parametrize("arg", ["1.10.2.3.4", "110.1.2.3", "v10.1.2.3", "172.40.1.1", "10.1.2"])
+def test_other_numbers_are_no_address(arg):
+    assert mcp_class({"command": "npx", "args": [arg]})[0] is SyncClass.SYNC
+
+
+def test_a_push_names_the_private_host(box):  # noqa: F811
+    one = box("one")
+    one.settings(hooks=hook("curl http://hooks.acme.internal/x"))
+    one.push()
+    assert "names a host that only one network knows" in one.text
+
+
+@pytest.mark.parametrize("url", ["HTTPS://me:FAKE@example.com/x", "ssh://me:FAKE@example.com/x"])
+def test_an_address_with_a_password(box, url):  # noqa: F811
+    one = box("one")
+    with pytest.raises(InitStopped, match="password"):
+        Connector(one.machine, one.engine().store, one.answer, one.said.append).read_only(url)
+
+
+def test_the_marketplace_of_a_plugin_stays_with_it(pair):  # noqa: F811
+    one, two = pair
+    plugin(one, "guard")
+    one.settings(enabledPlugins={"guard@aisync": True})
+    one.push()
+    two.pull()
+    assert "aisync" in two.json(".claude/settings.json").get("extraKnownMarketplaces", {})
+    folder = extensions.claude_folder(one.machine) / extensions.FOLDER / "guard"
+    for path in sorted(folder.rglob("*"), reverse=True):
+        path.unlink() if path.is_file() else path.rmdir()
+    folder.rmdir()
+    one.write(".claude/settings.json", {})
+    one.push()
+    two.interactive = False
+    two.pull(yes=True)
+    settings = two.json(".claude/settings.json")
+    assert (two.home / ".claude/aisync-plugins/guard").is_dir()
+    assert "aisync" in settings["extraKnownMarketplaces"]
+
+
+# The folder where the user works does not supply programs.
+
+
+def test_programs_come_from_the_path_only(tmp_path, monkeypatch):
+    name = "tool.exe" if os.name == "nt" else "tool"
+    (tmp_path / name).write_bytes(Path(sys.executable).read_bytes()[:0])
+    (tmp_path / name).chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", str(tmp_path / "empty")]))
+    assert programs.find(name) is None
+    with pytest.raises(FileNotFoundError):
+        programs.required(name)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert programs.find(name) == str(tmp_path / name)
+
+
+def test_no_program_starts_by_its_short_name():
+    folder = Path(programs.__file__).parent
+    for file in folder.glob("*.py"):
+        text = file.read_text("utf-8")
+        for name in ("git", "gh", "gitleaks", "herdr", "claude", "icacls", "fc-list"):
+            assert f'run(["{name}"' not in text and f'command = ["{name}"' not in text, file.name
+    assert json and subprocess

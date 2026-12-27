@@ -72,7 +72,7 @@ from .secrets import SHORTEST_ANYWHERE, Scanner, needed
 from .secretstore import SecretStore
 from .sides import FULL, IN_PRIVATE, Side, units
 from .snapshots import Snapshot, list_snapshots, top_values
-from .state import MISSING, Address, Blob, State, covers, equal, is_data
+from .state import MISSING, SHARED_FILES, Address, Blob, State, covers, equal, is_data
 from .store import SYNCED, WAITS, Decision, Profile, Store, rules_kind
 from .variables import VariableError, map_strings
 
@@ -157,6 +157,7 @@ class Engine:
         self.snapshots = self.store.folder / "snapshots"
         self.before = Before(self.store.folder / FOLDER)
         self._show_anyway: bool | None = None
+        self.pending_file = self.store.folder / "pending.json"
 
     # Shared steps.
 
@@ -173,6 +174,7 @@ class Engine:
                     if time.monotonic() > end:
                         raise SyncError("another run of aisync is active") from None
                     time.sleep(0.1)
+            self._recover()
             yield
 
     def _connected(self) -> None:
@@ -523,7 +525,7 @@ class Engine:
             if vault:
                 write_private(self.folder / VAULT, vault)  # git wrote its own version
             self._confirm_written(result)
-            self.store.save()
+            self._save()
             self._report(result)
             waiting = [i for i in view.report.undecided if i.note == WAITS]
             if waiting:
@@ -602,6 +604,11 @@ class Engine:
             if reason or not chosen:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
+        if self.machine.os in ("macos", "windows"):
+            for unit in _twins(target, wanted):
+                wanted.remove(unit)
+                reason = "another item has this name in upper or lower case"
+                self._leave(result, view, target, base, unit, reason)
         conflicts = []
         for conflict in view.merged.conflicts:
             if unit_of(conflict.address) in selected:
@@ -640,7 +647,14 @@ class Engine:
             if folded(unit[0]) in held:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, "its new name did not arrive")
+        market = extensions.MARKET_ADDRESS
+        if market in wanted and target.get(market) is MISSING and extensions.names_in(target):
+            wanted.remove(market)  # a plugin of this machine stays, and it needs the entry
+            self._leave(result, view, target, base, market, "a plugin here needs it")
         before = self._sent_files()
+        # After a stop during the write, the next command finds the named files with this record.
+        pending = {"sent": sorted(before), "coming": sorted({file for file, _ in wanted})}
+        write_private(self.pending_file, json.dumps(pending).encode())
         self._write(view, writer, base, wanted, result)
         for unit in units(result.written):
             self._mark_current(target, unit, view.values)
@@ -651,6 +665,19 @@ class Engine:
         groups = collect(self.machine).values()
         items = (i for group in groups for i in self.store.apply(group or []))
         return {i.file for i in items if i.cls is SyncClass.SYNC and not i.key}
+
+    def _recover(self) -> None:
+        """A pull stopped after it wrote files. Then a file of this machine can be new only
+        because one of these files names it."""
+        pending = self._json(self.pending_file)
+        if pending:
+            new = self._sent_files() - {*pending["sent"], *pending["coming"]}
+            self.store.named |= new
+            self._save()
+
+    def _save(self) -> None:
+        self.store.save()
+        self.pending_file.unlink(missing_ok=True)
 
     def _hold_named(self, writer: Writer, before: set[str], result: Result) -> None:
         """A setting that arrives can name a file that was only on this machine. That is no
@@ -688,6 +715,10 @@ class Engine:
         """The portable form as one file. This needs no network and no repository."""
         if self.store.guest:
             raise SyncError(GUEST)
+        with self.lock():
+            return self._export(full=full, with_secrets=with_secrets)
+
+    def _export(self, *, full: bool, with_secrets: bool) -> bytes:
         levels = {Severity.BLOCK} if self.interactive else {Severity.BLOCK, Severity.WARN}
 
         def hold(finding: Finding) -> bool:
@@ -819,7 +850,7 @@ class Engine:
                 result.absent |= part.absent
             if not dry_run:
                 self._confirm_written(result)
-                self.store.save()
+                self._save()
                 self._report(result)
                 self._first_steps()
             return result
@@ -1268,7 +1299,7 @@ class Engine:
             warnings = view.report.of(Severity.WARN)
             if self.interactive and warnings:
                 self.say(f"{counted(len(warnings), 'warning')}. Details: aisync check")
-                for finding in (f for f in warnings if f.check == "encoding"):
+                for finding in (f for f in warnings if f.check in ("encoding", "private-host")):
                     self.say(f"  {finding.place}: {finding.message}")
             old_copies = [] if self.private else self._old_copies(view, dry_run)
             changed += [a for a in old_copies if a not in changed]
@@ -1557,7 +1588,7 @@ def _selection(state: State, found: list[Address], only: Sequence[str]) -> set[A
         _text(value)
         for unit in result
         for file, value in state.under(unit)
-        if is_data(file) or group_of(unit) == "instructions"
+        if file in SHARED_FILES or group_of(unit) == "instructions"
     )
     for unit in found:
         path = unit[0].partition("/")[2].removeprefix("~/")
@@ -1589,6 +1620,15 @@ def view_addresses(merged: Merged, file: str, wanted: Iterable[Address]) -> Iter
     for address in changed:
         if address[0] == file and any(covers(w, address) for w in wanted):
             yield address
+
+
+def _twins(target: State, wanted: list[Address]) -> list[Address]:
+    """Units with a file that is the same as another file on macOS and Windows."""
+    names: dict[str, str] = {}
+    arriving = {file for unit in wanted for file, _ in target.under(unit)}
+    for file in sorted(target.names(), key=lambda f: (f in arriving, f)):
+        names.setdefault(folded(file), file)
+    return [u for u in wanted if any(names[folded(f)] != f for f, _ in target.under(u))]
 
 
 def _files(state: State, unit: Address) -> list[str]:

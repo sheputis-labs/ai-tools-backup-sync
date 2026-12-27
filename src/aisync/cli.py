@@ -204,7 +204,7 @@ def run_notice(args: argparse.Namespace) -> int:
             if line := notice.text(engines):
                 print(json.dumps({"systemMessage": line}))
             if any(notice.is_old(engine.repository) for engine in engines):
-                notice.fetch_later()
+                notice.fetch_later(engines[0].store.folder)
     return 0
 
 
@@ -251,6 +251,9 @@ def run_setup(args: argparse.Namespace) -> int:
 
 
 def run_remove(args: argparse.Namespace) -> int:
+    if terminal.agent():
+        # The earlier files can have fewer limits for the agent, and the secrets go too.
+        raise terminal.NoTerminal("run this command yourself in a terminal, not through an agent")
     return 1 if Removal(_engine()).run(yes=args.yes, keep_files=args.keep_files) else 0
 
 
@@ -313,6 +316,7 @@ def run_opt_in(args: argparse.Namespace) -> int:
 
 def run_role(args: argparse.Namespace) -> int:
     if args.name:
+        terminal.require("a role brings private items to this machine")
         _change(lambda store: store.add_role(args.name))
     store = Store.open(_machine())
     print("Roles of this machine: " + (", ".join(store.local.roles) or "none"))

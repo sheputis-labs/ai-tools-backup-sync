@@ -9,6 +9,7 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from .repository import Repository
 from .sync import Engine
@@ -42,18 +43,23 @@ def is_old(repository: Repository) -> bool:
     return repository.connected and (last is None or datetime.now() - last > FRESH)
 
 
-def fetch_later() -> None:
-    """Start `aisync notice --fetch`, and do not wait. The session can end before it."""
+def fetch_later(folder: Path) -> subprocess.Popen:
+    """Start `aisync notice --fetch`, and do not wait. The session can end before it.
+
+    The session runs in any project, also in a foreign one. So Python must not load modules
+    from the current folder, and the process works in the state folder.
+    """
     options: dict = {"start_new_session": True}
     if os.name == "nt":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         options = {"creationflags": flags}
     code = "import sys; from aisync.cli import main; sys.exit(main())"
-    subprocess.Popen(
-        [sys.executable, "-c", code, "notice", "--fetch"],
+    return subprocess.Popen(
+        [sys.executable, "-I", "-c", code, "notice", "--fetch"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        cwd=folder,
         env=os.environ | {"SSH_ASKPASS_REQUIRE": "never"},
         **options,
     )

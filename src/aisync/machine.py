@@ -2,7 +2,6 @@
 
 import os
 import platform
-import shutil
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -12,6 +11,7 @@ from pathlib import Path
 from .fonts import installed
 from .managed import Policy
 from .managed import read as read_policy
+from .programs import find
 
 
 def current_os() -> str:
@@ -38,7 +38,7 @@ class Machine:
         system, home, env = current_os(), Path.home(), dict(os.environ)
         found = cache(lambda: installed(system, home, env))
         policy = cache(lambda: read_policy(system, home, env))
-        return cls(system, home, env, platform.node(), shutil.which, fonts=found, managed=policy)
+        return cls(system, home, env, platform.node(), find, fonts=found, managed=policy)
 
     def expand(self, text: str) -> Path:
         """Expand `~`, the home variables, and %APPDATA% without a shell."""

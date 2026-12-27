@@ -12,7 +12,7 @@ import pytest
 from test_extensions import choose
 from test_sync import Box, history
 
-from aisync import cli, github
+from aisync import cli, github, terminal
 from aisync.archive import ArchiveError, unpack
 from aisync.connect import Connector, InitStopped
 from aisync.github import GitHub, GitHubError, accounts
@@ -620,6 +620,7 @@ def test_cli_export_does_not_replace_a_file(alone, monkeypatch, tmp_path, capsys
     for command in (["init"], ["opt-in", MEMORY, "--role", "x"]):
         assert cli.main(command) == 2
         assert "terminal" in capsys.readouterr().err
+    monkeypatch.setattr(terminal, "attended", lambda: True)
     assert cli.main(["role", "personal"]) == 0
     assert cli.main(["status"]) == 0
     assert "No repository is connected" in capsys.readouterr().out

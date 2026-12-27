@@ -39,7 +39,7 @@ def test_script_files_need_no_shell(mac):
 
 
 def test_doctor_reports_missing_programs(monkeypatch, capsys):
-    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+    monkeypatch.setattr(doctor, "find", lambda name: None)
     assert cli.main(["doctor"]) == 1
     assert "gitleaks: not installed" in capsys.readouterr().out
 

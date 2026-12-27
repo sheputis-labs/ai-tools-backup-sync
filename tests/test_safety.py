@@ -280,7 +280,8 @@ def test_a_name_in_another_form_is_not_replaced(pair, origin, tmp_path):  # noqa
         pytest.skip("this disk knows the difference between the two names")
     hostile(origin, tmp_path, {"base/claude/skills/X/SKILL.md": "OTHER\n"})
     result = two.pull()
-    assert "another file is at this place" in str(result.left)
+    reason = "another file is at this place" if two.machine.os == "linux" else "another item has"
+    assert reason in str(result.left)
     assert two.read(".claude/skills/x/SKILL.md") == "MINE\n"
 
 

@@ -53,6 +53,11 @@ def parse(text: str, kind: str) -> Document:
         raise DocumentError(f"invalid JSON at line {error.lineno}") from None
     if not isinstance(data, dict):
         raise DocumentError("the top level is not an object")
+    if re.search(r"\\u[dD][89a-fA-F]", text):  # half of a pair, which no file can hold
+        try:
+            json.dumps(data, ensure_ascii=False).encode()
+        except UnicodeEncodeError:
+            raise DocumentError("the JSON holds a character that is not complete") from None
     match = re.match(r"\s*\{\r?\n([ \t]+)", text)
     indent = match.group(1) if match else (None if data else 2)
     spaces = re.match(r'\s*\{\s*"(?:[^"\\]|\\.)*"\s*:\s', text) is not None
