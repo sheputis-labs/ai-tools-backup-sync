@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from aisync.connect import Connector, InitStopped
 from aisync.documents import DocumentError, parse
 from aisync.inventory import collect
 from aisync.model import SyncClass
+from aisync.setup import Source
 from aisync.state import StateError
 from aisync.store import NAMED
 from aisync.sync import SyncError
@@ -101,6 +103,12 @@ def test_half_of_a_character(pair, origin, tmp_path):  # noqa: F811
         ("SIGNING_KEY", "blue"),
         ("VAULT_PIN", "4711"),
         ("APP_SALT", "pepper"),
+        ("DB_PASS_1", "hunter2"),
+        ("ADMIN_PASS_PROD", "tiger-lily-42"),
+        ("DBPWD", "letmein"),
+        ("SESSION_COOKIE", "blue-winter-7"),
+        ("DB_PASSWORD", "7654321"),
+        ("SMTP_PASSWORD", "my dog spot"),
     ],
 )
 def test_the_name_of_a_variable_decides(box, origin, name, value):  # noqa: F811
@@ -123,11 +131,46 @@ def test_plain_variables_stay_plain(box):  # noqa: F811
         "DISABLE_LOGIN": "disabled",
         "SSH_KEY": "~/.ssh/id_x",
         "BYPASS": "some-host",
+        "PASS_THROUGH": "all",
         "MAX_THINKING_TOKENS": "31999",
         "AWS_REGION": "us-east-1",
     }
     one.write(".claude.json", {"mcpServers": {"db": {"command": "npx", "env": plain}}})
     assert not [f.message for f in findings(one) if f.check == "secret"]
+
+
+def test_secrets_in_the_options_of_a_plugin(box, origin):  # noqa: F811
+    one = box("one")
+    one.machine = replace(one.machine, public=lambda _: True)
+    secret = {
+        "smtp_pass": "hunter2",
+        "db_pass": "Tr0ub4dor",
+        "pin": "83625190",
+        "login_key": "k9f2Lq8",
+        "loginKey": "blue-sky",
+        "room": "marked-by-the-plugin",
+        "db_pins": ["marked-in-a-list"],
+    }
+    plain = {"toggle_key": "ctrl+k", "nextKey": "F5", "place": "here", "sizeKey": "~/x"}
+    folder = one.home / ".claude/plugins/cache/tools/a/1"
+    options = {n: {"type": "string", "sensitive": True} for n in ("room", "db_pins")}
+    one.write(
+        ".claude/plugins/cache/tools/a/1/.claude-plugin/plugin.json",
+        {"name": "a", "userConfig": options | {"place": {"type": "string"}}},
+    )
+    installs = {"a@tools": [{"scope": "user", "installPath": folder.as_posix()}]}
+    one.write(".claude/plugins/installed_plugins.json", {"version": 2, "plugins": installs})
+    one.settings(
+        extraKnownMarketplaces={"tools": {"source": {"source": "github", "repo": "x/tools"}}},
+        enabledPlugins={"a@tools": True},
+        pluginConfigs={"a@tools": {"options": secret | plain}},
+    )
+    one.push()
+    got = json.loads(tree(origin)["base/claude/settings.json"])["pluginConfigs"]["a@tools"]
+    assert {n: got["options"][n] for n in plain} == plain
+    texts = b"\n".join(tree(origin).values())
+    for value in (*list(secret.values())[:-1], "marked-in-a-list"):
+        assert value.encode() not in texts
 
 
 # M3: a complete file of settings, for example a theme.
@@ -194,12 +237,35 @@ def test_a_damaged_record_of_a_stopped_pull(pair, text):  # noqa: F811
         two.push()
 
 
-@pytest.mark.parametrize("arg", ["--host=10.1.2.3", "10.1.2.3:5432", "192.168.0.7", "172.20.1.1"])
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "--host=10.1.2.3",
+        "10.1.2.3:5432",
+        "192.168.0.7",
+        "172.20.1.1",
+        "100.100.4.5",
+        "169.254.1.1",
+        "[fd00::1]:80",
+    ],
+)
 def test_a_private_address_in_an_argument(arg):
     assert mcp_class({"command": "npx", "args": [arg]})[0] is SyncClass.ACCOUNT
 
 
-@pytest.mark.parametrize("arg", ["1.10.2.3.4", "110.1.2.3", "v10.1.2.3", "172.40.1.1", "10.1.2"])
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "1.10.2.3.4",
+        "110.1.2.3",
+        "v10.1.2.3",
+        "172.40.1.1",
+        "10.1.2",
+        "10.1.2.3-beta",
+        "100.12.1.1",
+        "std::fd00",
+    ],
+)
 def test_other_numbers_are_no_address(arg):
     assert mcp_class({"command": "npx", "args": [arg]})[0] is SyncClass.SYNC
 
@@ -211,11 +277,38 @@ def test_a_push_names_the_private_host(box):  # noqa: F811
     assert "names a host that only one network knows" in one.text
 
 
-@pytest.mark.parametrize("url", ["HTTPS://me:FAKE@example.com/x", "ssh://me:FAKE@example.com/x"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "HTTPS://me:FAKE@example.com/x",
+        "ssh://me:FAKE@example.com/x",
+        "ssh://me:12345@example.com/x",
+        "https://me:FAKE/more@example.com/x",
+        " https://me:FAKE@example.com/x",
+        "https://example.com/x?access_token=FAKE",
+        "https://example.com/x#FAKE",
+        "ssh://FAKE_token_with_many_characters@example.com/x",
+    ],
+)
 def test_an_address_with_a_password(box, url):  # noqa: F811
     one = box("one")
     with pytest.raises(InitStopped, match="password"):
+        Source.read(url)
+    with pytest.raises(InitStopped, match="password"):
         Connector(one.machine, one.engine().store, one.answer, one.said.append).read_only(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ssh://git@example.com:2222/x/y.git",
+        "git@example.com:x/y.git",
+        "https://example.com:8443/@me/y.git",
+        "file:///srv/y.git",
+    ],
+)
+def test_an_address_without_a_password(url):
+    assert Source.read(url).url == url
 
 
 def test_the_marketplace_of_a_plugin_stays_with_it(pair):  # noqa: F811

@@ -661,6 +661,49 @@ def test_the_first_pull_uses_the_vault(one, two, hub):
     assert two.json(".claude.json")["mcpServers"]["db"] == SERVER
 
 
+def test_a_new_repository_after_a_leak(one, two, hub):
+    """The steps of the guide. The tool does not find this secret, and it knows a client."""
+    name, rule, client = "me/ai-tools-config", ".claude/rules/r.md", ".claude/rules/work.md"
+    one.write(rule, "The door opens with old-blue-sky.\n")
+    one.write(".claude/CLAUDE.md", "Shared rules\n")
+    one.side().push(yes=True)
+    two.side().pull(yes=True)
+    for machine in (one, two):
+        store = Store.open(machine.machine)
+        store.markers.append("Globex")
+        store.save()
+        machine.write(client, "Notes about Globex\n")
+        machine.write(".claude/skills/billing/SKILL.md", "For one client\n")
+        store.choose(cli._find(machine.machine, store, "claude/skills/billing"), SyncClass.ACCOUNT)
+        store.save()
+
+    # Steps 2 and 3.
+    one.write(rule, "The door opens with new-red-sun.\n")
+    store = Store.open(one.machine)
+    store.choose(cli._find(one.machine, store, "claude/rules/r.md"), SyncClass.ACCOUNT)
+    store.save()
+    one.answers = {"": "y"}
+    one.side().push()
+    # Step 4: each machine pulls, and then changes to a new repository.
+    two.side().pull(yes=True)
+    assert not (two.home / rule).exists() and (one.home / rule).exists()
+    hub.repos.pop(name)
+    hub.repos["gone"] = {"id": 0}
+    shutil.rmtree(hub.path(name))
+    for machine in (one, two):
+        machine.init(**{"Connect to another repository": "y"})
+        machine.side().pull(yes=True)
+        machine.interactive = False
+        machine.side().push(yes=True)
+    history = subprocess.run(
+        ["git", "-C", hub.path(name), "log", "-p", "--all"], capture_output=True, check=True
+    ).stdout
+    assert b"Shared rules" in history
+    for text in (b"old-blue-sky", b"new-red-sun", b"Globex", b"one client", b"billing"):
+        assert text not in history
+    assert one.read(rule) == "The door opens with new-red-sun.\n"
+
+
 def test_a_new_vault_when_the_repository_has_a_newer_one(one, two, hub):
     """The password is lost, so the pull must not ask for it."""
     from aisync import secretcli, vault

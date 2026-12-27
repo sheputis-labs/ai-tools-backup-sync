@@ -34,6 +34,9 @@ class SecretStore:
         self._index = folder / "secret-names.json"
         self._file = folder / "secret-values.json"
         self._service = f"{SERVICE}:{folder}"
+        self.load()
+
+    def load(self) -> None:
         self.purposes: dict[str, str] = self._read(self._index)
 
     @staticmethod

@@ -17,7 +17,10 @@ from .variables import VariableError
 
 CLASS_ANSWERS = {
     "y": ("sync it", SyncClass.SYNC),
-    "m": ("keep it on this machine", SyncClass.MACHINE),
+    "m": (
+        "use it on this machine only. A private repository gets a copy",
+        SyncClass.MACHINE,
+    ),
     "a": ("keep it local, it belongs to an account or a client", SyncClass.ACCOUNT),
     "n": ("never sync it", SyncClass.NEVER),
 }
@@ -99,7 +102,7 @@ def _finding(machine: Machine, store: Store, finding: Finding, ask, say) -> None
     if finding.proposal == "key map":
         options.pop("o", None)
         options["p"] = "use a key map"
-    options["m"] = "keep the item on this machine"
+    options["m"] = "use the item on this machine only. A private repository gets a copy"
     options["c"] = "keep the item local, it belongs to an account or a client"
     answer = _choose(options, ask, say)
     if answer == "a":

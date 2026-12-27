@@ -9,7 +9,7 @@ import hashlib
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 
 import tomlkit
@@ -27,12 +27,15 @@ LOCAL_CLASSES = set(SyncClass) - {SyncClass.SYNC}
 # These findings protect one machine, so another machine cannot accept them.
 LOCAL_CHECKS = {"secret", "marker", "machine-value", "private-host"}
 WAITS = "another machine syncs it. Decide for this machine: aisync resolve"
-NAMED = "a setting from the repository names it. Decide for this machine: aisync resolve"
+NAMED = "it was here before a pull that can name it. Decide for this machine: aisync resolve"
 # A shared folder is only a proposal, and it can reach a command line.
 _SHARED_FOLDER = re.compile(r"~(/[\w@+ -][\w.@+ -]*)*")
 
 
 YOUR_CHOICE = "your choice"
+
+
+LOCAL = "machine.toml"
 
 
 class StoreError(ValueError):
@@ -173,6 +176,7 @@ class Store:
     named: set[str] = field(default_factory=set)
     met_again: list[Address] = field(default_factory=list)
     guest: bool = False  # only `aisync remove` ends guest mode
+    seen: list[bytes] | None = field(default=None, repr=False, compare=False)  # the files on disk
 
     @property
     def portable(self) -> Path:
@@ -185,10 +189,11 @@ class Store:
     @classmethod
     def open(cls, machine: Machine) -> "Store":
         store = cls(state_folder(machine))
+        store.seen = store._on_disk()
         shared, opted = (_read(f / "aisync.toml") for f in (store.portable, store.private))
         _check_format(shared)
         _check_format(opted)
-        local = _read(store.folder / "machine.toml")
+        local = _read(store.folder / LOCAL)
         store.shared, store.local = Rules.read(shared), Rules.read(local)
         store.opted = Rules.read(opted)
         try:
@@ -205,6 +210,20 @@ class Store:
         store.guest = bool(local.get("guest", False))
         return store
 
+    def _on_disk(self) -> list[bytes]:
+        files = (f / "aisync.toml" for f in (self.portable, self.private))
+        return [f.read_bytes() if f.is_file() else b"" for f in (*files, self.folder / LOCAL)]
+
+    def refresh(self, machine: Machine) -> None:
+        """Read the files again if another run changed them after this store read them."""
+        if self.seen is None or self.seen == self._on_disk():
+            return
+        fresh, guest = Store.open(machine), self.guest
+        for each in fields(self):
+            setattr(self, each.name, getattr(fresh, each.name))
+        if guest and not self.guest:  # a dry run does not save guest mode
+            self.guest, self.local.roles = True, []
+
     def save(self) -> None:
         write_private(self.portable / "aisync.toml", self.rules_text(self.shared))
         if self.opted != Rules() or self.private.is_dir():
@@ -217,10 +236,11 @@ class Store:
         if self.guest:  # nothing here can name an account, a client, or a repository
             head, connections = {"guest": True}, {}
         _write(
-            self.folder / "machine.toml",
+            self.folder / LOCAL,
             head | self.local.tables() | connections,
         )
         self._meet_again()
+        self.seen = self._on_disk()
 
     def _meet_again(self) -> None:
         """An item that syncs again has no last version. If the repository does not have it

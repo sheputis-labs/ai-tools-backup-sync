@@ -215,6 +215,7 @@ Important:
 - Claude Code downloads the enabled plugins at start, so the plugin cache does not sync.
 - To find out if a marketplace is public, the tool asks GitHub, GitLab, Bitbucket, or Codeberg without a sign-in. The commands `check`, `resolve`, `push`, `pull`, and `export` do this one time each day. Other hosts count as private. An answer counts for 30 days.
 - To sync a private marketplace, run `aisync classify "claude/settings.json > extraKnownMarketplaces > NAME" sync`. Its plugins follow.
+- An option in `pluginConfigs` that its plugin marks as sensitive, or that has a name such as `smtp_pass`, `pin`, or `login_key`, goes to the repository only as a placeholder.
 - Claude Code keeps sensitive plugin options in its own store. `aisync check` names them. Set them on each machine with `claude plugin configure`.
 - If two machines have different skills with the same name, the pull asks which one to keep. It never mixes their files.
 - The analysis names the programs and MCP servers that a skill needs, as far as its scripts and its first block name them.

@@ -184,12 +184,15 @@ A secret that reached GitHub is not secret any more, also in a private repositor
 1. Replace the secret at the service that gave it to you. This is the only step that makes you safe.
 2. Put the new value into your configuration, and run `aisync check`. If the tool does not find the value, put it into the `env` table of the item, or keep the item on this machine with `aisync classify ITEM account`. Do not use the class `machine` for this, because a push sends such an item to your second private repository.
 3. Run `aisync push`. If you used the class `account`, the push asks if it can delete the old copy. Answer `y`. The new version of the repository then has no secret.
-4. The git history still holds the old value. To remove it, start again with a new repository:
+4. The git history still holds the old value. To remove it, change to a new repository. Do not run `aisync remove` for this, because the tool then forgets which items belong to a client.
 
-   1. On each machine, run `aisync remove --keep-files`. Your configuration stays, but the tool forgets its decisions and the stored secrets.
+   1. On each other machine, run `aisync pull`. Do not leave out a machine, because its next push can send its old copy. If the pull shows a conflict for this item, take the version of the repository with `r`.
    2. Delete the repository on GitHub.
-   3. On one machine, set the class of step 2 again, because the tool forgot it: `aisync classify ITEM account`. Then run `aisync init`, `aisync resolve`, and `aisync push`.
-   4. Each other machine still has the old value in its files, and it forgot the class too. If you used the class `account` in step 2, first run the same `aisync classify ITEM account` there. Without it, the next push sends the item. Then run `aisync init` and `aisync pull`. If the pull shows a conflict for this item, take the version of the repository with `r`. If the item stays local, change the value by hand.
+   3. On one machine, run `aisync init`. Answer `y` to the question about another repository, and create a new one. Then run `aisync push`.
+   4. On each other machine, run `aisync init`, answer `y`, and pick the new repository. Then run `aisync pull`.
+   5. If you used the class `account` in step 2 and want the item on another machine too, first create it there by hand. Then run `aisync classify ITEM account` on that machine, before the next push.
+
+If the secret is in your second, private repository, use `aisync init --private` in these steps.
 
 ## Without GitHub
 

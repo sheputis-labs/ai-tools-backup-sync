@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .archive import Archive
-from .connect import PASSWORD, Connector, InitStopped, remove_folder
+from .connect import Connector, InitStopped, check_address, remove_folder
 from .inventory import TOOLS, collect
 from .repository import Repository
 from .sync import Engine, Result
@@ -33,8 +33,7 @@ class Source:
             return cls(name=github[1], url=text)
         if _NAME.fullmatch(text) and not text.endswith((".zip", ".age")):
             return cls(name=text, url=f"https://github.com/{text}.git")
-        if text.startswith("-") or "::" in text or PASSWORD.match(text):
-            raise InitStopped("this address is not valid. It must not hold a password")
+        check_address(text)
         if "://" in text or re.match(r"[\w.-]+@[\w.-]+:", text):
             return cls(url=text)
         raise InitStopped(f"there is no archive at {text}")
@@ -106,11 +105,12 @@ class Setup:
         return self._end(self.engine, result, dry_run)
 
     def _connect(self, source: Source) -> None:
-        connector = self.connector()
-        if source.name:
-            connector.init(wanted=source.name)
-        else:
-            connector.read_only(source.url)
+        with self.engine.lock():
+            connector = self.connector()
+            if source.name:
+                connector.init(wanted=source.name)
+            else:
+                connector.read_only(source.url)
 
     def _archive(self, source: Source) -> Archive:
         if source.file:

@@ -41,6 +41,10 @@ The plugin MUST NOT approve executable content, conflicts, or `block` findings f
 - **WHEN** an agent runs `aisync classify` with the class `sync` or `machine` for an item with another class
 - **THEN** the CLI refuses, and says that the user must run the command in a terminal
 
+#### Scenario: Agent removes a limit
+- **WHEN** an agent runs `aisync classify` with the class `sync` for an item that goes only to the private repository, to one role, or to some operating systems
+- **THEN** the CLI refuses, because the class also removes this limit
+
 ### Requirement: No secrets in a session
 The plugin MUST NOT ask for a secret or for the Master Password. CLI output for the plugin MUST NOT contain a secret value.
 

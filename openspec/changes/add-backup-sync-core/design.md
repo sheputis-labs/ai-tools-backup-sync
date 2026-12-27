@@ -57,7 +57,7 @@ Render uses forward slashes on Windows, because Git Bash and the Claude Code sta
 Each path finding has one of these resolutions:
 
 - `variable`: use a path variable. A path below a known folder gets its variable without a question.
-- `machine`: keep the item on this machine.
+- `machine`: use the item on this machine only. The private repository gets a copy as a backup.
 - `literal`: accept the path as it is, for example in an example inside a skill.
 - `limit`: send the item only to the systems where it works.
 

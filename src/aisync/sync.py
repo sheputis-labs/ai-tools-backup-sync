@@ -174,8 +174,19 @@ class Engine:
                     if time.monotonic() > end:
                         raise SyncError("another run of aisync is active") from None
                     time.sleep(0.1)
+            self._refresh()
             self._recover()
             yield
+
+    def _refresh(self) -> None:
+        """Another run can end while this one waits. Its decisions count, for example that a file
+        stays on this machine."""
+        before = self.store.connections.get(self.kind)
+        self.store.refresh(self.machine)
+        if self.store.connections.get(self.kind) != before:
+            raise SyncError("another run of aisync changed the connection. Run the command again")
+        self.before.load()
+        self.secrets.load()
 
     def _connected(self) -> None:
         if self.store.guest:
@@ -532,7 +543,9 @@ class Engine:
                 count = counted(len(waiting), "item")
                 self.say(f"Another machine syncs {count} that this machine keeps local.")
             for file in sorted(self.store.named):
-                self.say(f"  {file} stays here. A setting from the repository names it.")
+                self.say(
+                    f"  {file} stays here. It was here before a pull that brought a setting, and the setting can name it."
+                )
             if waiting or self.store.named:
                 self.say("To decide, run: aisync resolve")
             if first and not self.private:
