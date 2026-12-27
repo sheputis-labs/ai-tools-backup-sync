@@ -33,13 +33,13 @@ _MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I
 # for a value that is made of plain words, for example `correct-horse`.
 _ENV_NAME = re.compile(
     r"encryption|signing|(?:^|[_-])(?:key|salt|pin|login|cookie)$|pwd$|(?<!by)(?<!com)pass$"
-    r"|(?:^|[_-])pass[_-](?!thr|rate|mode|count|limit)",
+    r"|(?:^|[_-])pass[_-](?!thr|(?:rate|mode|count|limit)(?:$|[_-]))",
     re.I,
 )
 _PLAIN_WORD = re.compile(
     r"true|false|yes|no|on|off|enabled|disabled|none|null|never|always|auto|default|latest", re.I
 )
-_PASSWORD_NAME = re.compile(r"(?:pin|pass|pwd|passw(?:or)?d|passphrase)$", re.I)
+_PASSWORD_NAME = re.compile(r"(?:pin|pass|pwd|passw(?:or)?d|passphrase)(?:[_-]?\d{1,2})?$", re.I)
 _ONE_KEY = (
     r"(?:\S|f\d{1,2}|space|enter|return|tab|esc|escape|up|down|left|right|home|end|insert"
     r"|delete|backspace|page[ _-]?(?:up|down))"
@@ -157,7 +157,9 @@ def _maybe(name: str, value: str) -> bool:
 
 def _in_env(name: str, value: str) -> bool:
     name = re.sub(r"(?<=[a-z\d])(?=[A-Z])", "_", name)  # `loginKey` is `login_Key`
-    if _OTHER_KEY.search(name) or not (_ENV_NAME.search(name) or _NAME.search(name)):
+    if (_OTHER_KEY.search(name) and _words(value)) or not (
+        _ENV_NAME.search(name) or _NAME.search(name)
+    ):
         return False
     if value.isdecimal():  # a limit of tokens or a time has up to seven digits
         return bool(_PASSWORD_NAME.search(name)) or len(value) > 7
@@ -167,13 +169,17 @@ def _in_env(name: str, value: str) -> bool:
 def _in_option(piece: Piece) -> bool:
     """A value in the options of a plugin. An option can hold a key of the keyboard."""
     name = next((k for k in reversed(piece.key) if not k.isdigit()), "")  # not a place in a list
-    keyboard = _CHORD.fullmatch(piece.text) or _KEYBOARD.fullmatch(piece.text)
-    return piece.sensitive or (_in_env(name, piece.text) and not keyboard)
+    key = _CHORD.fullmatch(piece.text) or _KEYBOARD.fullmatch(piece.text)
+    return _in_env(name, piece.text) and not (key and not _PASSWORD_NAME.search(name))
 
 
 def in_value(piece: Piece) -> Iterator[tuple[str, str]]:
     """Secret values in one structured value, each with the reason."""
     name, value = piece.key[-1], piece.text
+    if piece.sensitive:
+        if value.strip():
+            yield value, "sensitive option"
+        return
     # A plugin can leave out the table `mcpServers` in its file.
     server = "mcpServers" in piece.key or piece.name.endswith(".mcp.json")
     whole = None
@@ -289,8 +295,9 @@ class Placeholders:
 
     def capture(self, text: str, variables: Variables, *, own: Mapping[str, str] = {}) -> str:
         """Portable text. `own` holds secrets of this place, which can be short."""
-        anywhere = {n: v for n, v in self.values.items() if len(v) >= SHORTEST_ANYWHERE}
-        names = {value: name for name, value in {**anywhere, **own}.items() if value}
+        anywhere = [(n, v) for n, v in self.values.items() if len(v) >= SHORTEST_ANYWHERE]
+        # Two secrets can have one value here. Then the name of this place wins.
+        names = {value: name for name, value in (*anywhere, *own.items()) if value}
         if not names:
             return variables.capture(text)
         options = "|".join(re.escape(v) for v in sorted(names, key=len, reverse=True))
@@ -317,6 +324,36 @@ class MissingSecrets(ValueError):
 def needed(text: str) -> set[str]:
     """Names of the secrets that a portable text needs."""
     return set(_TOKEN_NAME.findall(text))
+
+
+def same_names(new: Any, old: Any, known: Mapping[str, str]) -> Any:
+    """The portable form `new`, with the names of `old` where only the names differ.
+
+    Two secrets can have one value on this machine, and different values on another one. The
+    live text does not tell which secret is at a place, but the last synced state does.
+    """
+    if isinstance(new, str) and isinstance(old, str):
+        if new == old or not needed(new):
+            return new
+        pairs = list(zip(_TOKEN_NAME.findall(new), _TOKEN_NAME.findall(old), strict=False))
+        alike = _TOKEN_NAME.sub("*", new) == _TOKEN_NAME.sub("*", old)
+        return old if alike and all(a == b or _one_value(a, b, known) for a, b in pairs) else new
+    if isinstance(new, Mapping) and isinstance(old, Mapping):
+        return {k: same_names(v, old.get(k), known) for k, v in new.items()}
+    if isinstance(new, list) and isinstance(old, list):
+        result = []
+        for number, entry in enumerate(new):
+            # Another entry can be new or gone, so an equal entry can have another place.
+            places = [*old[number : number + 1], *old]
+            found = [same_names(entry, o, known) for o in places]
+            equal = (f for f, o in zip(found, places, strict=True) if f == o)
+            result.append(next(equal, found[0] if len(places) > len(old) else entry))
+        return result
+    return new
+
+
+def _one_value(first: str, second: str, known: Mapping[str, str]) -> bool:
+    return first in known and known[first] == known.get(second)
 
 
 def unique_names(
@@ -463,9 +500,14 @@ def _at_known_places(
     """Only the files of a plugin tell which of its options are sensitive, and they can be
     missing here. So the earlier decision about a place counts too."""
     before = dict(strings(base.get((item.file, item.key)), item.key)) if item.key else {}
+    # A list or a table of an option is sensitive as a whole, also after a change of its order.
+    options = {k[:4] for k, text in before.items() if k[0] == "pluginConfigs" and needed(text)}
     for piece in pieces:
         value, text = _part(piece.text), before.get(piece.key, "")
         if not value:
+            continue
+        if len(piece.key) > 4 and piece.key[:4] in options:
+            yield piece, value
             continue
         inside = [known[n] for n in needed(text) if known.get(n) and known[n] in piece.text]
         scheme = _SCHEME.fullmatch(text)
@@ -475,7 +517,7 @@ def _at_known_places(
             yield piece, value  # also if the user changed the value
         elif inside:
             yield from ((piece, v) for v in inside)
-        elif not in_list and known.get(secret_name(piece.key)) == value:
+        elif not (in_list or text) and known.get(secret_name(piece.key)) == value:
             yield piece, value
 
 

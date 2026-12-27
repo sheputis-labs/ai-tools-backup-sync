@@ -19,6 +19,7 @@ from aisync.connect import Connector, InitStopped
 from aisync.documents import DocumentError, parse
 from aisync.inventory import collect
 from aisync.model import SyncClass
+from aisync.secrets import same_names
 from aisync.setup import Source
 from aisync.state import StateError
 from aisync.store import NAMED
@@ -104,6 +105,9 @@ def test_half_of_a_character(pair, origin, tmp_path):  # noqa: F811
         ("VAULT_PIN", "4711"),
         ("APP_SALT", "pepper"),
         ("DB_PASS_1", "hunter2"),
+        ("DB_PASSWORD_2", "1234567"),
+        ("DB_PASS_MODERN", "hunter2"),
+        ("ENCRYPTION_PRIMARY_KEY", "k9f2Lq8"),
         ("ADMIN_PASS_PROD", "tiger-lily-42"),
         ("DBPWD", "letmein"),
         ("SESSION_COOKIE", "blue-winter-7"),
@@ -151,13 +155,15 @@ def test_secrets_in_the_options_of_a_plugin(box, origin):  # noqa: F811
         "login_key": "k9f2Lq8",
         "loginKey": "blue-sky",
         "room": "marked-by-the-plugin",
+        "smtpPass": "super-secret1",
+        "command": "marked-command",
         "db_pins": ["marked-in-a-list"],
     }
     keys = {"toggle_key": "ctrl+k", "nextKey": "F5", "up_key": "PageUp", "first_key": "g g"}
     words = {"place": "here", "sizeKey": "~/x", "sort_key": "name", "version_pin": "1.2.3"}
     plain = keys | words | {"pin_mode": "x", "auto_login": "never", "maxTokens": "1000000"}
     folder = one.home / ".claude/plugins/cache/tools/a/1"
-    options = {n: {"type": "string", "sensitive": True} for n in ("room", "db_pins")}
+    options = {n: {"type": "string", "sensitive": True} for n in ("room", "command", "db_pins")}
     one.write(
         ".claude/plugins/cache/tools/a/1/.claude-plugin/plugin.json",
         {"name": "a", "userConfig": options | {"place": {"type": "string"}}},
@@ -183,12 +189,12 @@ def test_an_option_stays_secret_without_the_files_of_its_plugin(box, origin):  #
     for machine in (one, other):
         machine.machine = replace(machine.machine, public=lambda _: True)
     folder = one.home / ".claude/plugins/cache/tools/a/1"
-    options = {n: {"type": "string", "sensitive": True} for n in ("room", "door")}
+    options = {n: {"type": "string", "sensitive": True} for n in ("room", "door", "codes")}
     manifest = ".claude/plugins/cache/tools/a/1/.claude-plugin/plugin.json"
     one.write(manifest, {"name": "a", "userConfig": options})
     installs = {"a@tools": [{"scope": "user", "installPath": folder.as_posix()}]}
     one.write(".claude/plugins/installed_plugins.json", {"version": 2, "plugins": installs})
-    values = {"room": "blu3x", "door": "r3dzz", "place": "here"}
+    values = {"room": "blu3x", "door": "r3dzz", "place": "here", "codes": ["c0d3a", "c0d3b"]}
     one.settings(
         extraKnownMarketplaces={"tools": {"source": {"source": "github", "repo": "x/tools"}}},
         enabledPlugins={"a@tools": True},
@@ -202,10 +208,8 @@ def test_an_option_stays_secret_without_the_files_of_its_plugin(box, origin):  #
     other.answers = {"hidden": "skyy1"}
     other.pull()
     settings = other.json(".claude/settings.json")
-    assert settings["pluginConfigs"]["a@tools"]["options"] == values | {
-        "room": "skyy1",
-        "door": "skyy1",
-    }
+    work = {"room": "skyy1", "door": "skyy1", "codes": ["skyy1", "skyy1"]}
+    assert settings["pluginConfigs"]["a@tools"]["options"] == values | work
     other.write(".claude/CLAUDE.md", "A new file\n")
     other.push()
     assert tree(origin)["base/claude/settings.json"] == before
@@ -217,8 +221,72 @@ def test_an_option_stays_secret_without_the_files_of_its_plugin(box, origin):  #
     one.write(".claude/CLAUDE.md", "A newer file\n")
     one.push()
     assert one.json(".claude/settings.json")["pluginConfigs"]["a@tools"]["options"] == values
+    # A list in another order, and a table in place of a value.
+    settings = one.json(".claude/settings.json")
+    changed = values | {"codes": ["c0d3b"], "door": {"code": "n3wzz"}}
+    settings["pluginConfigs"]["a@tools"]["options"] = changed
+    one.settings(**settings)
+    one.push()
+    assert b'"codes"' in tree(origin)["base/claude/settings.json"]
     texts = history(origin)
-    assert not [w for w in ("blu3x", "skyy1", "r3dzz") if w.encode() in texts]
+    assert not [
+        w for w in ("blu3x", "skyy1", "r3dzz", "c0d3a", "c0d3b", "n3wzz") if w.encode() in texts
+    ]
+
+
+def test_one_value_for_two_secrets(pair, origin):  # noqa: F811
+    """Two places keep the names of their secrets, also if a machine has one value for them."""
+    one, two = pair
+    texts = {"A": "tok-one-11aa", "B": "tok-old-22bb", "C": "tok-new-33cc"}
+    note = f"First {texts['A']}, then {texts['C']}, then {texts['B']}.\n"
+    env = {"A_TOKEN": texts["A"], "SHARED_TOKEN": texts["A"]}
+    env |= {"B_TOKEN": texts["B"], "C_TOKEN": texts["C"]}
+    servers = {n: {"command": "npx", "env": {"API_TOKEN": texts[n]}} for n in texts}
+    hooks = [f"curl -H 'X-Key: {texts[n]}' https://example.com/{n}" for n in texts]
+    hooks = {"Stop": [{"hooks": [{"type": "command", "command": c} for c in hooks]}]}
+    one.write(".claude.json", {"mcpServers": servers})
+    one.settings(env=env, hooks=hooks)
+    one.write(".claude/rules/note.md", note)
+    store = one.engine().store
+    for item in collect(one.machine)["claude"]:
+        if item.key[:1] in (("env",), ("mcpServers",)):
+            store.choose(item, SyncClass.SYNC)
+    store.save()
+    one.push()
+    names = ("base/claude/settings.json", "base/claude/rules/note.md", "base/claude/.claude.json")
+    before = {n: tree(origin)[n] for n in names}
+    assert not [v for v in texts.values() if v.encode() in b"".join(before.values())]
+
+    two.answers = {"hidden": "tok-work-99"}
+    two.pull()
+    assert set(two.json(".claude/settings.json")["env"].values()) == {"tok-work-99"}
+    two.write(".claude/CLAUDE.md", "Only this file changed\n")
+    two.push()
+    assert {n: tree(origin)[n] for n in names} == before
+    one.pull()
+    assert one.json(".claude/settings.json")["env"] == env
+    assert one.read(".claude/rules/note.md") == note
+
+    # A change of one place on the first machine stays too.
+    one.settings(env=env | {"B_TOKEN": texts["C"]}, hooks=hooks)
+    one.push()
+    two.pull()
+    two.write(".claude/CLAUDE.md", "Again only this file changed\n")
+    two.push()
+    one.pull()
+    assert one.json(".claude/settings.json")["env"]["B_TOKEN"] == texts["C"]
+
+
+def test_the_names_of_secrets_in_a_list():
+    known = {"A": "x", "B": "x", "C": "y"}
+    a, b, c = (f"${{aisync:secret:{n}}}" for n in "ABC")
+    old = ["--one", a, "--two", b, {"n": 1, "v": a}]
+    assert same_names(["--one", b, "--two", b, {"n": 1, "v": b}], old, known) == old
+    assert same_names(["--new", "--one", b, {"n": 2, "v": b}], old, known)[1:3] == ["--one", a]
+    assert same_names([c, c], [a, b], known) == [c, c]
+    assert same_names({"k": f"-H {b}"}, {"k": f"-H {a}"}, known) == {"k": f"-H {a}"}
+    assert same_names({"k": f"-H {b}"}, {"k": f"-X {a}"}, known) == {"k": f"-H {b}"}
+    assert same_names({"k": "plain"}, {"k": a}, known) == {"k": "plain"}
 
 
 # M3: a complete file of settings, for example a theme.

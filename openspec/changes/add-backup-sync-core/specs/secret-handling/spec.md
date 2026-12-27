@@ -3,6 +3,10 @@
 ### Requirement: Secret detection
 The system SHALL scan each item for secrets before it writes to the repository or to an archive. It SHALL use gitleaks, secret key names, and the `env` and `headers` values of MCP servers. If gitleaks is not available, the push MUST stop.
 
+#### Scenario: One value for two secrets
+- **WHEN** a machine has the same value for two secrets that have different values on another machine, and it pushes another change
+- **THEN** each place in the repository keeps the name of its own secret
+
 #### Scenario: Token in an MCP server
 - **WHEN** an MCP server has an `Authorization` header with a token
 - **THEN** the repository gets a placeholder and not the token
