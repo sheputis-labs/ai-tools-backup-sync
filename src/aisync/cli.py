@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from . import __version__, notice, secretcli, terminal
@@ -14,6 +15,7 @@ from .archive import ArchiveError
 from .claude import marketplaces
 from .connect import GUEST, Connector, InitStopped
 from .doctor import run_checks
+from .documents import DocumentError
 from .findings import SYSTEMS, Severity
 from .github import GitHubError
 from .inventory import TOOLS, collect
@@ -38,6 +40,7 @@ from .vault import VaultError
 from .visibility import PublicList, address
 
 ERRORS = (
+    DocumentError,
     StoreError,
     VariableError,
     SecretStoreError,
@@ -458,7 +461,8 @@ def run_secrets(args: argparse.Namespace) -> int:
     secretcli.require_terminal()
     if args.action == "forget":
         with _engine().lock():
-            return secretcli.forget(secrets, args.name)
+            search = partial(secretcli.holders, machine, store)
+            return secretcli.forget(secrets, args.name, places=search)
     if args.action == "fill":
         return 1 if secretcli.fill(store, secrets) else 0
     if args.action == "change-password":
@@ -477,9 +481,11 @@ def run_classify(args: argparse.Namespace) -> int:
     with _engine().lock():
         store = Store.open(machine)
         item = _find(machine, store, args.item)
-        if item.cls is SyncClass.ACCOUNT and args.cls == SyncClass.SYNC:
-            terminal.require("this item belongs to an account, and it would leave this machine")
-        store.choose(item, SyncClass(args.cls))
+        wanted = SyncClass(args.cls)
+        # Values of this machine go to the private repository, so this class counts too.
+        if wanted in (SyncClass.SYNC, SyncClass.MACHINE) and wanted is not item.cls:
+            terminal.require("with this class, the item can leave this machine")
+        store.choose(item, wanted)
         store.save()
     print(f"{item.place}: {args.cls}")
     return 0

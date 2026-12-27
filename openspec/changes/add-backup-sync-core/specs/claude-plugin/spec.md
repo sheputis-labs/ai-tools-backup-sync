@@ -29,8 +29,8 @@ The plugin MUST NOT approve executable content, conflicts, or `block` findings f
 - **WHEN** an agent runs `aisync pull` in a terminal that it controls
 - **THEN** the CLI asks nothing and leaves out each item that needs an answer
 
-#### Scenario: Agent gives an account item the class sync
-- **WHEN** an agent runs `aisync classify` with the class `sync` for an item that belongs to an account
+#### Scenario: Agent changes a class so that an item can leave the machine
+- **WHEN** an agent runs `aisync classify` with the class `sync` or `machine` for an item with another class
 - **THEN** the CLI refuses, and says that the user must run the command in a terminal
 
 ### Requirement: No secrets in a session
