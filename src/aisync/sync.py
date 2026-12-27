@@ -212,6 +212,7 @@ class Engine:
             self._rules()
         side = side or Side.of(self.private, self.machine, self.store, self._private_tree())
         known = self.secrets.all()
+        base = State() if source is not None else self._base()
         report = analyze(
             self.machine,
             self.store,
@@ -221,12 +222,12 @@ class Engine:
             which=self.machine.which,
             mine=side.mine,
             portable=not self.private,
+            base=base,
         )
         # The live value wins over the stored one.
         known |= {s.name: s.value for s in report.secrets}
         values = Values.of(self.machine, self.store, known)
         remote = Remote(tree, self.machine, self.store, side.layers(), side.place)
-        base = State() if source is not None else self._base()
         local = capture(
             self.machine,
             self.store,
