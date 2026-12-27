@@ -66,6 +66,27 @@ def default_class(address: Address) -> SyncClass:
     return rule.cls if rule else SyncClass.ASK
 
 
+GROUPS = ("instructions", "skills", "plugins", "styling", "keys", "settings")
+_GROUP_OF = {"memory": "instructions", "mods": "plugins", "layouts": "styling"}
+_PLUGIN_KEYS = {"enabledPlugins", "extraKnownMarketplaces", "pluginConfigs"}
+
+
+def group_of(address: Address) -> str:
+    """The group that a user can select, for example with `--only styling`."""
+    file, key = address
+    parts = file.split("/")
+    if parts[1] == "~":
+        notes = "instructions" if file.endswith(".md") else "settings"
+        return "styling" if is_media(file) else notes
+    if key[:1] and key[0] in _PLUGIN_KEYS:
+        return "plugins"
+    if parts[0] == "herdr-app" and parts[1] in _GROUP_OF:
+        return _GROUP_OF[parts[1]]
+    rule = _rule(address)
+    group = _GROUP_OF.get(rule.group, rule.group) if rule else ""
+    return group if group in GROUPS else "settings"
+
+
 def label(unit: Address) -> str:
     return " > ".join((unit[0], *unit[1]))
 

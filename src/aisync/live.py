@@ -15,6 +15,7 @@ from typing import Any
 
 from . import extensions
 from .analysis import Report
+from .before import Before
 from .content import files_of, value_of
 from .documents import DocumentError, load, parse
 from .findings import Severity
@@ -35,7 +36,7 @@ from .secrets import (
 )
 from .shipped import Shipped, apply_difference
 from .sides import IN_PRIVATE, Side
-from .snapshots import Snapshot
+from .snapshots import Snapshot, fingerprint_of
 from .state import (
     MISSING,
     SHARED_FILES,
@@ -107,18 +108,6 @@ class Values:
 
 def digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
-
-
-def fingerprint_of(file: Path) -> str:
-    """A hash of what is at a place: a link, a file, a folder, or nothing."""
-    if file.is_symlink():
-        return "link:" + os.readlink(file)
-    if file.is_dir():
-        return "folder"
-    try:
-        return digest(file.read_bytes())
-    except FileNotFoundError:
-        return ""
 
 
 def capture(
@@ -517,14 +506,17 @@ def _change(data: Any, key: tuple[str, ...], value: Any) -> None:
             _change(top, parents, MISSING)  # an empty table can be an error for the tool
 
 
-def execute(write: Write, snapshot: Snapshot, copies: dict[str, str]) -> None:
+def execute(write: Write, snapshot: Snapshot, copies: dict[str, str], before: Before) -> None:
     """Write one file in one step, if nothing changed it after the read."""
     path = write.path
     try:
         if not write.shared and fingerprint_of(path) != write.expected:
             raise WriteError("the file changed during the pull. Run the pull again")
         old = path.read_bytes() if path.is_file() else None
-        snapshot.record(path, write.shared, fingerprint_of(path))
+        now = fingerprint_of(path)
+        before.record(path, write.shared, now)
+        snapshot.record(path, write.shared, now)
+        snapshot.keep_ours(*before.known(path))
         made = [p for p in (path.parent, *path.parent.parents) if not p.exists()]
         if write.build is None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -537,11 +529,15 @@ def execute(write: Write, snapshot: Snapshot, copies: dict[str, str]) -> None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 replace_file(path, new, executable=write.executable, private=write.private)
         snapshot.done(path, fingerprint_of(path), made)
+        before.wrote(path, fingerprint_of(path), made)
     except UnicodeError:
+        before.failed(path)
         raise WriteError("the content is not valid text") from None
     except PermissionError:
+        before.failed(path)
         raise WriteError("no access, or another program has the file open") from None
     except OSError as error:
+        before.failed(path)
         raise WriteError(f"cannot write the file: {error.strerror}") from None
 
 

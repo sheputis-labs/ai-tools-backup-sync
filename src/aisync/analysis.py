@@ -184,9 +184,6 @@ def arriving(
         if here and finding.severity is not Severity.INFO and not exists and not known:
             said.add(finding.message)
             yield finding.message
-    missing = sorted(p for p in checks.programs_of(item, [], lines) if machine.which(p) is None)
-    if missing:
-        yield f"needs {', '.join(missing)}, which is not installed"
 
 
 def _secrets(result: Scan, known: Mapping[str, str]) -> Iterator[Finding]:

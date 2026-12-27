@@ -14,9 +14,15 @@ from .store import SYNCED, Connection, Store, StoreError, rules_kind
 
 NAMES = {"portable": "ai-tools-config", "private": "ai-tools-config-private"}
 # `ssh://git@host` holds a name only, and that is fine.
-_PASSWORD = re.compile(r"https?://[^/]*@|[a-z][\w+.-]*://[^/@]*:[^/]*@", re.I)
+PASSWORD = re.compile(r"https?://[^/]*@|[a-z][\w+.-]*://[^/@]*:[^/]*@", re.I)
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
+
+
+GUEST = (
+    "this machine is in guest mode. Nothing leaves it, and it keeps no connection to a "
+    "repository. To end guest mode, run: aisync remove"
+)
 
 
 class InitStopped(RuntimeError):
@@ -67,6 +73,8 @@ class Connector:
         return self.store.portable if kind == "portable" else self.store.private
 
     def _free(self, kind: str) -> None:
+        if self.store.guest:
+            raise InitStopped(GUEST)
         old = self.store.connections.get(kind)
         if old is None:
             return
@@ -74,7 +82,8 @@ class Connector:
         if not self._agrees("Connect to another repository instead?"):
             raise InitStopped("nothing changed")
 
-    def init(self, kind: str = "portable") -> Connection:
+    def init(self, kind: str = "portable", wanted: str = "") -> Connection:
+        """`wanted` names a repository that must exist, for example "me/ai-tools-config"."""
         self._free(kind)
         self.name_machine()
         found = accounts(self.run)
@@ -87,19 +96,27 @@ class Connector:
         else:
             account = self._pick("GitHub account", found)
         hub = GitHub(account, self.run)
+        if wanted:
+            repo = hub.find(wanted)
+            if repo is None:
+                raise InitStopped(f"{wanted} does not exist, or {account} cannot read it")
+            return self._connect_to(kind, hub, account, self._existing(hub, repo))
         owner = self._pick("Owner of the repository", [account, *hub.organizations()])
         name = ""
         while not _NAME.fullmatch(name):
             name = self.ask(f"Name of the repository [{NAMES[kind]}]: ").strip() or NAMES[kind]
         repo = hub.find(f"{owner}/{name}")
         repo = self._existing(hub, repo) if repo else self._new(hub, account, owner, name)
+        return self._connect_to(kind, hub, account, repo)
+
+    def _connect_to(self, kind: str, hub: GitHub, account: str, repo: Repo) -> Connection:
         connection = Connection(self.url_of(repo), account, repo.id, repo.name)
         self._connect(kind, connection, hub)
         return connection
 
     def read_only(self, url: str) -> Connection:
         """For a deploy key or another credential that git already has."""
-        if url.startswith("-") or "::" in url or _PASSWORD.match(url):
+        if url.startswith("-") or "::" in url or PASSWORD.match(url):
             raise InitStopped("this address is not valid. It must not hold a password")
         self._free("portable")
         connection = Connection(url)
@@ -129,7 +146,7 @@ class Connector:
         return hub.create(f"{owner}/{name}")
 
     @staticmethod
-    def _check_content(kind: str, tree: dict[str, bytes]) -> None:
+    def check_content(kind: str, tree: dict[str, bytes]) -> None:
         """Account items in the portable repository would reach the machines of clients."""
         if not tree:
             return
@@ -150,7 +167,7 @@ class Connector:
             repository.connect(connection.url)
             repository.fetch()
             tree = repository.tree(repository.remote_head)
-            self._check_content(kind, tree)
+            self.check_content(kind, tree)
             # The rules and the vault of this machine stay. The next pull joins them.
             for name in ("aisync.toml", "vault/secrets.age"):
                 if (folder / name).is_file():

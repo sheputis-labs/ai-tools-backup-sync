@@ -12,8 +12,9 @@ from . import __version__, secretcli
 from .analysis import Report, analyze
 from .archive import ArchiveError
 from .claude import marketplaces
-from .connect import Connector, InitStopped
+from .connect import GUEST, Connector, InitStopped
 from .doctor import run_checks
+from .documents import DocumentError
 from .findings import SYSTEMS, Severity
 from .github import GitHubError
 from .inventory import TOOLS, collect
@@ -21,11 +22,14 @@ from .layers import LayerError
 from .machine import Machine
 from .markers import OWN_WORDS, SHORTEST
 from .model import Item, SyncClass
+from .policy import GROUPS
 from .private import write_private
+from .removal import Removal
 from .repository import Repository, RepositoryError
 from .resolve import resolve
 from .secretcli import NoTerminal
 from .secretstore import SecretStore, SecretStoreError, system_keychain
+from .setup import Setup, Source, groups
 from .snapshots import SnapshotError
 from .state import StateError
 from .store import Store, StoreError, state_folder
@@ -35,6 +39,7 @@ from .vault import VaultError
 from .visibility import PublicList, address
 
 ERRORS = (
+    DocumentError,
     StoreError,
     VariableError,
     SecretStoreError,
@@ -51,12 +56,20 @@ ERRORS = (
 )
 
 
+# A new command is off in guest mode until somebody adds it here.
+GUEST_COMMANDS = {
+    *("setup", "remove", "undo", "inventory", "check", "status", "secrets", "doctor"),
+}  # an archive comes with `setup`, so `restore` is not here
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = _parser().parse_args(argv)
     try:
+        if not args.for_guests and Store.open(_machine()).guest:
+            raise InitStopped(GUEST)
         return args.run(args)
     except ERRORS as error:
         print(f"aisync: {error}", file=sys.stderr)
@@ -70,9 +83,10 @@ def _parser() -> argparse.ArgumentParser:
 
     def add(name: str, run, text: str) -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=text)
-        command.set_defaults(run=run)
+        command.set_defaults(run=run, for_guests=name in GUEST_COMMANDS)
         return command
 
+    only = f"an item, or groups with commas: {', '.join(GROUPS)}"
     inventory = add("inventory", show_inventory, "list the configuration items")
     inventory.add_argument("--all", action="store_true", help="include items that never sync")
     check = add("check", show_check, "find content that breaks on another machine")
@@ -91,7 +105,16 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--dry-run", action="store_true", help="stop after the plan")
         command.add_argument("--yes", action="store_true", help="accept the plan, but not code")
         if name == "pull":
-            command.add_argument("--only", action="append", default=[], metavar="ITEM")
+            command.add_argument("--only", action="append", default=[], metavar="ITEM", help=only)
+    setup = add("setup", run_setup, "set up this machine from a repository or an archive")
+    setup.add_argument("source", help="an archive file, OWNER/NAME on GitHub, or a git address")
+    setup.add_argument("--guest", action="store_true", help="nothing can leave this machine")
+    setup.add_argument("--only", action="append", default=[], metavar="ITEM", help=only)
+    setup.add_argument("--dry-run", action="store_true", help="stop after the plan")
+    setup.add_argument("--yes", action="store_true", help="accept the plan, but not code")
+    remove = add("remove", run_remove, "remove everything that aisync added to this machine")
+    remove.add_argument("--keep-files", action="store_true", help="keep the items, end the sync")
+    remove.add_argument("--yes", action="store_true", help="accept the plan")
     init = add("init", run_init, "create or connect the configuration repository")
     init.add_argument("--private", action="store_true", help="the second one, for account items")
     init.add_argument("--read-only", metavar="URL", help="connect without a GitHub account")
@@ -106,7 +129,7 @@ def _parser() -> argparse.ArgumentParser:
     export.add_argument("--with-secrets", action="store_true", help="add an encrypted vault")
     restore = add("restore", run_restore, "bring items from an archive file to this machine")
     restore.add_argument("file")
-    restore.add_argument("--only", action="append", default=[], metavar="ITEM")
+    restore.add_argument("--only", action="append", default=[], metavar="ITEM", help=only)
     restore.add_argument("--dry-run", action="store_true", help="stop after the plan")
     restore.add_argument("--yes", action="store_true", help="accept the plan, but not code")
     add("undo", lambda args: 1 if _engine().undo() else 0, "bring back the files of the last pull")
@@ -174,13 +197,38 @@ def run_sync(args: argparse.Namespace) -> int:
     for engine in _engines():
         _title(engine)
         if args.action == "pull":
-            result = engine.pull(yes=args.yes, dry_run=args.dry_run, only=args.only)
+            only = groups(args.only, GROUPS)
+            result = engine.pull(yes=args.yes, dry_run=args.dry_run, only=only)
         else:
             result = engine.push(yes=args.yes, dry_run=args.dry_run)
         left += len(result.left)
     if args.action == "pull" and not args.dry_run:
         _ask_hosts(_machine())  # the pull can bring new marketplaces
     return 1 if left else 0
+
+
+def run_setup(args: argparse.Namespace) -> int:
+    machine, engine = _machine(), _engine()
+    setup = Setup(
+        engine,
+        lambda: Connector(machine, engine.store),
+        _engine,
+        lambda: _ask_hosts(_machine()),  # the setup can bring new marketplaces
+    )
+    if not args.yes and not args.dry_run:
+        _terminal("setup without --yes")
+    result = setup.run(
+        Source.read(args.source),
+        guest=args.guest,
+        yes=args.yes,
+        dry_run=args.dry_run,
+        only=groups(args.only, GROUPS),
+    )
+    return 1 if result.left else 0
+
+
+def run_remove(args: argparse.Namespace) -> int:
+    return 1 if Removal(_engine()).run(yes=args.yes, keep_files=args.keep_files) else 0
 
 
 def run_init(args: argparse.Namespace) -> int:
@@ -265,7 +313,8 @@ def run_restore(args: argparse.Namespace) -> int:
         content = Path(args.file).read_bytes()
     except OSError as error:
         raise StoreError(f"cannot read {args.file}: {error.strerror}") from None
-    result = _engine().restore(content, yes=args.yes, dry_run=args.dry_run, only=args.only)
+    only = groups(args.only, GROUPS)
+    result = _engine().restore(content, yes=args.yes, dry_run=args.dry_run, only=only)
     return 1 if result.left else 0
 
 
@@ -387,6 +436,8 @@ def run_secrets(args: argparse.Namespace) -> int:
     secrets = _secret_store(store)
     if args.action == "list":
         return secretcli.show(store, secrets)
+    if store.guest and args.action != "fill":
+        raise InitStopped(GUEST)
     secretcli.require_terminal()
     if args.action == "forget":
         with _engine().lock():

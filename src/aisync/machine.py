@@ -9,6 +9,8 @@ from functools import cache
 from pathlib import Path
 
 from .fonts import installed
+from .managed import Policy
+from .managed import read as read_policy
 from .programs import find
 
 
@@ -29,12 +31,14 @@ class Machine:
     which: Callable[[str], str | None] = lambda name: None
     public: Callable[[str], bool] = lambda url: False  # the address is known as public
     fonts: Callable[[], set[str] | None] = lambda: None  # None means that it cannot tell
+    managed: Callable[[], Policy] = Policy  # settings of a company
 
     @classmethod
     def current(cls) -> "Machine":
         system, home, env = current_os(), Path.home(), dict(os.environ)
         found = cache(lambda: installed(system, home, env))
-        return cls(system, home, env, platform.node(), find, fonts=found)
+        policy = cache(lambda: read_policy(system, home, env))
+        return cls(system, home, env, platform.node(), find, fonts=found, managed=policy)
 
     def expand(self, text: str) -> Path:
         """Expand `~`, the home variables, and %APPDATA% without a shell."""

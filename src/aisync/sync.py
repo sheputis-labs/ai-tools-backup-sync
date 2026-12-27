@@ -19,9 +19,10 @@ from . import extensions, secretcli
 from . import vault as vaults
 from .analysis import Report, analyze, arriving, tool_versions
 from .archive import VAULT, Archive, decrypt, is_encrypted, unpack
+from .before import FOLDER, Before
 from .checks import BUNDLED_FONTS, front_matter, older, programs_of, server_id
-from .claude import HERDR_INSTALL
-from .connect import check_repository
+from .claude import EVERYWHERE, HERDR_INSTALL, marketplaces
+from .connect import GUEST, check_repository
 from .content import Piece
 from .documents import parse, readable
 from .findings import Finding, Severity
@@ -51,9 +52,19 @@ from .live import (
     unknown_values,
 )
 from .machine import Machine
+from .managed import OFFICIAL
 from .merge import Conflict, Merged, merge3, merge_text, whole_folders
 from .model import Item, SyncClass
-from .policy import default_class, folded, label, takes_guard_away, unit_needs_approval, unit_of
+from .policy import (
+    GROUPS,
+    default_class,
+    folded,
+    group_of,
+    label,
+    takes_guard_away,
+    unit_needs_approval,
+    unit_of,
+)
 from .private import write_private
 from .remote import Remote
 from .repository import BehindError, Repository, Tree
@@ -61,9 +72,9 @@ from .secrets import SHORTEST_ANYWHERE, Scanner, needed
 from .secretstore import SecretStore
 from .sides import FULL, IN_PRIVATE, Side, units
 from .snapshots import Snapshot, list_snapshots, top_values
-from .state import MISSING, Address, Blob, State, covers, equal, is_data
+from .state import MISSING, SHARED_FILES, Address, Blob, State, covers, equal, is_data
 from .store import SYNCED, WAITS, Decision, Profile, Store, rules_kind
-from .variables import VariableError
+from .variables import VariableError, map_strings
 
 MOST_DELETIONS = 5
 # Programs that configurations often call. A profile names those that the machine does not have.
@@ -121,6 +132,9 @@ class Engine:
     private: bool = False  # the engine for the private repository
     run: str = field(default_factory=lambda: uuid4().hex)  # joins the snapshots of one command
     vault: bytes = b""  # the vault of an archive
+    again: str = "pull again"  # what the user can do for an item that waits
+    programs: set[str] = field(default_factory=set)  # new items need them, and they are missing
+    guided: bool = False  # `aisync setup` lists the next steps itself
 
     def __post_init__(self) -> None:
         # Names and content of a repository must not control the terminal.
@@ -139,6 +153,8 @@ class Engine:
         self.approved_file = self.store.folder / "approved.json"
         self.copies_file = self.store.folder / "copies.json"
         self.snapshots = self.store.folder / "snapshots"
+        self.before = Before(self.store.folder / FOLDER)
+        self._show_anyway: bool | None = None
         self.pending_file = self.store.folder / "pending.json"
 
     # Shared steps.
@@ -155,6 +171,8 @@ class Engine:
             yield
 
     def _connected(self) -> None:
+        if self.store.guest:
+            raise SyncError(f"{GUEST}. To get newer items, run: aisync setup SOURCE")
         if not self.repository.connected:
             raise SyncError("no repository is connected to this machine")
 
@@ -165,8 +183,9 @@ class Engine:
             connection = self.store.connections.get(self.kind)
             check_repository(connection, writing=writing, say=self.say)
 
-    def _base(self) -> State:
-        if not self.synced_file.is_file():
+    def _base(self, *, setup: bool = False) -> State:
+        """Without a repository, the file is the record of the last `aisync setup`."""
+        if not self.synced_file.is_file() or not (setup or self.repository.connected):
             return State()
         return State.load(self.synced_file.read_bytes())
 
@@ -205,6 +224,7 @@ class Engine:
         hold: Callable[[Finding], bool] = always_hold,
         side: Side | None = None,
         source: Tree | None = None,
+        setup: bool = False,
     ) -> View:
         """`source` is the content of an archive, in place of the repository."""
         tree = source or {}
@@ -213,7 +233,7 @@ class Engine:
             self._rules()
         side = side or Side.of(self.private, self.machine, self.store, self._private_tree())
         known = self.secrets.all()
-        base = State() if source is not None else self._base()
+        base = State() if source is not None and not setup else self._base(setup=setup)
         report = analyze(
             self.machine,
             self.store,
@@ -331,7 +351,9 @@ class Engine:
 
     def status(self) -> None:
         view = self.view(keep="local")
-        if not self.repository.connected:
+        if self.store.guest:
+            self.say("This machine is in guest mode. Nothing leaves it.")
+        elif not self.repository.connected:
             self.say("No repository is connected. All items below exist only on this machine.")
             self.say("To connect one, run: aisync init")
         else:
@@ -339,7 +361,8 @@ class Engine:
             self.say(f"Last fetch: {time:%Y-%m-%d %H:%M}" if time else "Last fetch: never")
         merged = view.merged
         incoming = [u for u in units(merged.incoming) if view.local.reason(u) is None]
-        self._plan("To push:", view.remote.state, merged.state, units(merged.outgoing))
+        if not self.store.guest:
+            self._plan("To push:", view.remote.state, merged.state, units(merged.outgoing))
         self._plan("To pull:", view.local.state, merged.state, incoming)
         if merged.conflicts:
             self.say("Conflicts:")
@@ -405,10 +428,17 @@ class Engine:
 
     def _show(self, old: State, new: State, unit: Address, report: Report) -> None:
         """Live content can hold a secret that only the complete scan finds."""
-        if report.scan_error:
+        if report.scan_error and not self._agrees_to_show(report.scan_error):
             self.say(f"    not shown, because the secret scan is not complete: {report.scan_error}")
             return
         self._lines(old, new, unit)
+
+    def _agrees_to_show(self, error: str) -> bool:
+        """A guest often has no gitleaks, and must still see what the question is about."""
+        if self._show_anyway is None:
+            question = f"    {error}, so the text can show a secret of this machine. Show it?"
+            self._show_anyway = self.interactive and self._agrees(question)
+        return self._show_anyway
 
     def _skipped(self, view: View) -> None:
         for file, names in view.remote.skipped.items():
@@ -481,12 +511,20 @@ class Engine:
 
     def _first_steps(self) -> None:
         """What a new machine still needs. aisync never copies a sign-in."""
-        found = collect(self.machine)
-        if found["claude"] is not None:
+        if self.guided:
+            return
+        if collect(self.machine)["claude"] is not None:
             self.say("Sign in to Claude Code: start claude, and follow its steps.")
-            managed = any(i.cls is SyncClass.REINSTALL for i in found["claude"])
-            if self.machine.which("herdr") and not managed:
-                self.say(f"For the Herdr integration, run: {HERDR_INSTALL}")
+        if step := self.integration():
+            self.say(step)
+
+    def integration(self) -> str:
+        """Herdr installs its own hook in Claude Code, so aisync never copies it."""
+        items = collect(self.machine)["claude"]
+        managed = any(i.cls is SyncClass.REINSTALL for i in items or ())
+        if items is None or managed or not self.machine.which("herdr"):
+            return ""
+        return f"For the Herdr integration, run: {HERDR_INSTALL}"
 
     def _apply(
         self, view: View, yes: bool, dry_run: bool, only: Sequence[str]
@@ -495,17 +533,29 @@ class Engine:
         result = Result()
         target, base = view.merged.state, view.remote.state.clone()
         wanted = units(view.merged.incoming)
+        clashes = [unit_of(c.address) for c in view.merged.conflicts]
+        known = units([*view.remote.state.leaves(), *view.local.state.leaves()])
+        for name in (n for n in only if n not in GROUPS):
+            if not any(_selected(u, [name]) for u in known):
+                raise SyncError(f"there is no item and no group with the name {name}")
+        selected = _selection(view.remote.state, [*wanted, *clashes], only)
         writer = Writer(self.machine, view.local, target, view.values)
         for unit in list(wanted):
-            chosen = _selected(unit, only)
+            chosen = unit in selected
             if chosen and unit[0].split("/")[1] == "~" and target.get(unit) is MISSING:
                 # The file is outside the folder of the tool, so aisync never deletes it.
                 self.say(f"  {label(unit)}: the repository dropped it. The file stays here.")
                 wanted.remove(unit)
                 target.take(view.local.state, unit)
                 continue
-            reason = view.local.reason(unit) or self._not_installed(unit) if chosen else ""
-            reason = reason or (writer.source_of_plugin(unit) if chosen else "")
+            reason = ""
+            if chosen:
+                reason = (
+                    view.local.reason(unit)
+                    or self._not_installed(unit)
+                    or self._not_allowed(view, target, unit)
+                    or writer.source_of_plugin(unit)
+                )
             if reason or not chosen:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
@@ -516,7 +566,7 @@ class Engine:
                 self._leave(result, view, target, base, unit, reason)
         conflicts = []
         for conflict in view.merged.conflicts:
-            if _selected(unit_of(conflict.address), only):
+            if unit_of(conflict.address) in selected:
                 conflicts.append(conflict)
             else:
                 base.take(view.base, conflict.address)
@@ -525,6 +575,7 @@ class Engine:
             self.say(f"  ! {label(conflict.address)}: changed on both sides")
         self._skipped(view)
         self._programs(view, target, wanted)
+        self._company(view, target, [*wanted, *(u for u in clashes if u in selected)])
         if dry_run:
             return result, base
         if wanted or conflicts:
@@ -560,7 +611,7 @@ class Engine:
         write_private(self.pending_file, json.dumps(pending).encode())
         self._write(view, writer, base, wanted, result)
         for unit in units(result.written):
-            self._remember(target, unit, view.values)
+            self._mark_current(target, unit, view.values)
         self._hold_named(writer, before, result)
         return result, base
 
@@ -585,6 +636,8 @@ class Engine:
     def _hold_named(self, writer: Writer, before: set[str], result: Result) -> None:
         """A setting that arrives can name a file that was only on this machine. That is no
         decision of the user to send the file."""
+        if self.store.guest:
+            return  # nothing leaves a guest machine
         written = {file for file, _ in result.written}
         for file in self._sent_files() - before:
             came = any(covers((file, ()), (f, ())) for f in written)
@@ -614,6 +667,8 @@ class Engine:
 
     def export(self, *, full: bool = False, with_secrets: bool = False) -> bytes:
         """The portable form as one file. This needs no network and no repository."""
+        if self.store.guest:
+            raise SyncError(GUEST)
         with self.lock():
             return self._export(full=full, with_secrets=with_secrets)
 
@@ -683,10 +738,35 @@ class Engine:
         self, content: bytes, *, yes: bool = False, dry_run: bool = False, only: Sequence[str] = ()
     ) -> Result:
         """Like a pull, but from an archive. Local content stays until the user answers."""
+        archive = self.open_archive(content)
+        return self.install(archive, yes=yes, dry_run=dry_run, only=only)
+
+    def open_archive(self, content: bytes) -> Archive:
+        if is_encrypted(content):
+            if self.store.guest:
+                raise SyncError(
+                    "this archive holds account items, and they cannot go to a guest machine. "
+                    "Make another one with: aisync export"
+                )
+            content = decrypt(content, self.ask_hidden)
+        return unpack(content)
+
+    def install(
+        self,
+        archive: Archive,
+        *,
+        yes: bool = False,
+        dry_run: bool = False,
+        only: Sequence[str] = (),
+        setup: bool = False,
+    ) -> Result:
+        """`setup` compares with the last setup, so a second run asks nothing again."""
+        self.again = "run the same command again"
         with self.lock():
-            if is_encrypted(content):
-                content = decrypt(content, self.ask_hidden)
-            archive = unpack(content)
+            if self.store.guest:
+                if archive.account or archive.vault:
+                    self.say("Guest mode leaves out the account items and the vault.")
+                archive = replace(archive, account={}, vault=b"")
             self.vault = archive.vault
             here = tool_versions(self.machine.which)
             for tool, version in archive.tools.items():
@@ -694,6 +774,7 @@ class Engine:
                     self.say(
                         f"This machine has {tool} {here[tool]}. The archive is from {version}."
                     )
+            archive = replace(archive, portable=dict(archive.portable))
             rules = archive.portable.pop(RULES, b"")
             if rules_kind(rules) != "portable":
                 raise SyncError("this archive holds a private repository")
@@ -713,8 +794,11 @@ class Engine:
                 side.machine_areas = [*side.machine_areas, *areas]
                 if private:
                     self.say("Items of an account or of one machine:")
-                view = engine.view(keep="local", side=side, source=tree)
-                part, _ = engine._apply(view, yes, dry_run, only)
+                view = engine.view(keep="local", side=side, source=tree, setup=setup)
+                part, base = engine._apply(view, yes, dry_run, only)
+                if setup and not dry_run:
+                    write_private(engine.synced_file, base.dump())
+                self.programs |= engine.programs
                 result.written += part.written
                 result.left |= part.left
             if not dry_run:
@@ -776,9 +860,11 @@ class Engine:
     def _unready(self, view: View, target: State, unit: Address) -> str:
         secrets, variables = unknown_values(target, unit, view.values)
         if secrets:
-            return f"needs {', '.join(sorted(secrets))}. Run: aisync secrets fill, then pull again"
+            names = ", ".join(sorted(secrets))
+            return f"needs a value for {names}. Run aisync secrets fill, then {self.again}"
         if variables:
-            return f"needs a folder for {', '.join(sorted(variables))}. Pull again in a terminal"
+            names = ", ".join(sorted(variables))
+            return f"needs a folder for {names}. To give it, {self.again} in a terminal"
         return ""
 
     @staticmethod
@@ -843,7 +929,7 @@ class Engine:
         approved = {n: m for n, m in approved.items() if m}
         write_private(self.approved_file, json.dumps(approved, indent=1).encode())
 
-    def _remember(self, state: State, unit: Address, values: Values) -> None:
+    def _mark_current(self, state: State, unit: Address, values: Values) -> None:
         """This version is on this machine now, so it needs no approval again."""
         needed = unit_needs_approval(state, unit)
         mark = digest(rendered(state, unit, values).encode()) if needed else ""
@@ -856,7 +942,7 @@ class Engine:
         unit, address = unit_of(conflict.address), conflict.address
         if not self.interactive:
             base.take(view.base, address)
-            result.left[address] = "changed on both sides. Pull in a terminal to decide"
+            result.left[address] = f"changed on both sides. To decide, {self.again} in a terminal"
             return
         self.say(f"\n{label(address)} has two versions:")
         old, new = State(), State()
@@ -864,23 +950,26 @@ class Engine:
         new.put(address, conflict.remote)
         self.say("    - this machine    + repository")
         self._show(old, new, address, view.report)
-        for text in (
-            "l  keep this machine",
-            "r  take the repository",
-            "e  edit",
-            "s  decide later",
-        ):
+        joined = _both(conflict)
+        options = ["l  keep this machine", "r  take the repository", "e  edit", "s  decide later"]
+        if joined:
+            options.insert(2, "b  keep both texts in one file, first the one of this machine")
+        for text in options:
             self.say(f"    {text}")
         self.say("    ll or rr  the same answer for all that remain")
         answer = self._same_answer
-        while answer not in ("l", "r", "e", "s", "ll", "rr"):
-            answer = self.ask("  > ").strip().lower()
+        if not answer:
+            answer = self._menu(("l", "r", "e", "s", "ll", "rr", *(["b"] if joined else [])))
         if answer in ("ll", "rr"):
             answer = self._same_answer = answer[0]
         value = conflict.remote if answer == "r" else None
         if value is MISSING and address[0].split("/")[1] == "~":
             self.say("  The file is outside the folder of the tool, so it stays here.")
             answer = "l"
+        if answer == "b":
+            value = joined
+            if self.repository.connected:
+                self.say("  The next push sends the joined text. To keep it here: aisync classify")
         if answer == "e":
             value = self._edit(conflict)
         if answer == "s" or (answer == "e" and value is None):
@@ -891,11 +980,16 @@ class Engine:
             if unit not in wanted and not equal(value, conflict.local):
                 wanted.append(unit)
 
+    def _menu(self, answers: Sequence[str]) -> str:
+        while (answer := self.ask("  > ").strip().lower()) not in answers:
+            self.say(f"  Enter one of: {', '.join(answers)}")
+        return answer
+
     def _resolve_folder(self, unit: Address, view, result, target, base, wanted) -> None:
         """This machine and the repository have different folders with the same name."""
         if not self.interactive:
             base.take(view.base, unit)
-            result.left[unit] = "another one has this name. Pull in a terminal to decide"
+            result.left[unit] = f"another one has this name. To decide, {self.again} in a terminal"
             return
         self.say(f"\n{label(unit)} is not the same on this machine and in the repository:")
         self.say("    - this machine    + repository")
@@ -905,9 +999,7 @@ class Engine:
             self._lines(view.local.state, view.remote.state, unit)
         for text in ("l  keep this machine", "r  take the repository", "s  decide later"):
             self.say(f"    {text}")
-        answer = self._same_answer
-        while answer not in ("l", "r", "s"):
-            answer = self.ask("  > ").strip().lower()
+        answer = self._same_answer or self._menu(("l", "r", "s"))
         if answer == "s":
             base.take(view.base, unit)
             result.left[unit] = "not decided"
@@ -968,13 +1060,14 @@ class Engine:
         for file in order:
             addresses = list(view_addresses(view.merged, file, files[file]))
             try:
-                write = writer.plan(file, addresses or files[file])
-                execute(write, snapshot, copies)
+                plan = writer.plan(file, addresses or files[file])
+                execute(plan, snapshot, copies, self.before)
                 if file in renamed:
-                    _drop_empty(write.path.parent, len(file.split("/")) - 2)
+                    _drop_empty(plan.path.parent, len(file.split("/")) - 2)
                 elif writer.renamed(file):
-                    _name_folders(write.path, file.split("/")[1:])
+                    _name_folders(plan.path, file.split("/")[1:])
                 result.written += files[file]
+                self._remember(old, target, files[file])
             except WriteError as error:
                 for address in files[file]:
                     self._leave(result, view, target, base, address, str(error))
@@ -992,8 +1085,25 @@ class Engine:
             return
         name = f"claude/{extensions.FOLDER}/catalog"
         execute(
-            Write(name, path, lambda _: content, expected=fingerprint_of(path)), snapshot, copies
+            Write(name, path, lambda _: content, expected=fingerprint_of(path)),
+            snapshot,
+            copies,
+            self.before,
         )
+
+    def _remember(self, old: State, target: State, addresses: Iterable[Address]) -> None:
+        """Note the plugins that aisync adds, so that a removal can delete their downloads."""
+        root = extensions.claude_folder(self.machine) / "plugins"
+        for address in addresses:
+            table, name = (*address[1], "", "")[:2]
+            if old.get(address) is not MISSING or target.get(address) is MISSING:
+                continue
+            plugin, _, market = name.rpartition("@")
+            if table == "enabledPlugins" and not (root / "cache" / market / plugin).exists():
+                self.before.plugins = sorted({*self.before.plugins, name})
+            elif table == "extraKnownMarketplaces" and not (root / "marketplaces" / name).exists():
+                self.before.markets = sorted({*self.before.markets, name})
+        self.before.save()
 
     def _after_write(self, files: Iterable[str]) -> None:
         program = self.machine.which("herdr")
@@ -1025,21 +1135,63 @@ class Engine:
                 place, live = label((file, unit[1])), shown.get((file, unit[1]))
                 for text in arriving(self.machine, self.store, file, unit[1], value, live):
                     self.say(f"    {place}: {text}")
-                value = {unit[1][-1]: value} if unit[1] else value
+                value = {unit[1][-1]: live} if unit[1] else value
                 for text in self._missing(file, value, servers):
                     self.say(f"    {file} needs {text}")
 
+    def _not_allowed(self, view: View, target: State, unit: Address) -> str:
+        """The company decides which plugin marketplaces work on this machine."""
+        policy = self.machine.managed()
+        if not policy or not any(True for _ in target.under(unit)):
+            return ""
+        table, name = (*unit[1], "", "")[:2]
+        if unit[0].startswith(extensions.unit("")[0]):
+            market = extensions.MARKET
+        elif table in ("enabledPlugins", "pluginConfigs"):
+            market = name.rpartition("@")[2]
+        elif table == "extraKnownMarketplaces":
+            market = name
+        else:
+            return ""
+        entry = target.get(("claude/settings.json", ("extraKnownMarketplaces", market)))
+        source = entry.get("source") if isinstance(entry, dict) else None
+        if market == extensions.MARKET:
+            folder = extensions.claude_folder(self.machine) / extensions.FOLDER
+            source = {"source": "directory", "path": folder.as_posix()}
+        elif source is None and market in EVERYWHERE:
+            known = {"claude-plugins-official": OFFICIAL, "skills-dir": {"source": "skills-dir"}}
+            source = known.get(market)
+        return policy.market(source or marketplaces(self.machine).get(market))
+
+    def _company(self, view: View, target: State, wanted: Iterable[Address]) -> None:
+        """Say which new items the settings of a company override or turn off."""
+        policy = self.machine.managed()
+        for unit in wanted if policy else ():
+            found = set()
+            for file, value in target.under(unit):
+                with suppress(ValueError):  # a secret without a value cannot clash
+                    if not isinstance(value, Blob):
+                        value = map_strings(value, view.values.render)
+                found.add(policy.effect((file, unit[1]), value))
+            for text in sorted(found - {""}):
+                self.say(f"    {label(unit)}: {text}")
+
     def _missing(self, file: str, value: Any, servers: set[str]) -> Iterator[str]:
+        tool, _, path = file.partition("/")
+        item, piece = Item(tool, path, SyncClass.SYNC), None
         if isinstance(value, Blob) and value.text is not None:
-            tool, _, path = file.partition("/")
-            piece = Piece(Item(tool, path, SyncClass.SYNC), value.text)
-            programs = programs_of(piece.item, [piece], [])
-            programs = sorted(p for p in programs if self.machine.which(p) is None)
-            if programs:
-                yield f"{', '.join(programs)}, which is not installed"
+            piece = Piece(item, value.text)
+            programs = programs_of(item, [piece], [])
+        else:
+            programs = programs_of(item, [], list(extensions.commands_in(value)))
+        programs = sorted(p for p in programs if self.machine.which(p) is None)
+        self.programs |= set(programs)
+        if programs:
+            yield f"{', '.join(programs)}, which is not installed"
+        if piece:
             for name in sorted(front_matter(piece)[1] - servers):
                 yield f"the MCP server {name}, which is not on this machine"
-        elif file.startswith("herdr-app/"):
+        elif not isinstance(value, Blob) and file.startswith("herdr-app/"):
             names = named_fonts(value) - BUNDLED_FONTS
             available = app_fonts(self.machine) if names else None
             for name in sorted(n for n in names if available and n.lower() not in available):
@@ -1063,6 +1215,8 @@ class Engine:
     # Push.
 
     def push(self, *, yes: bool = False, dry_run: bool = False) -> Result:
+        if self.store.guest:
+            raise SyncError(GUEST)
         self._connected()
         with self.lock():
             if not dry_run:
@@ -1197,7 +1351,7 @@ class Engine:
             base.take(State(), area)  # the item of this machine stays, also if it syncs again
         write_private(self.synced_file, base.dump())
         for unit in changed:
-            self._remember(view.local.state, unit, view.values)
+            self._mark_current(view.local.state, unit, view.values)
 
     def _last_check(self, old: Tree, new: Tree, view: View) -> None:
         """No stored secret and no marker is in a name or a file that leaves the machine.
@@ -1283,6 +1437,8 @@ class Engine:
             self.say("This brings back the files from before the last write:")
             for entry in (e for s in found for e in s.entries):
                 self.say(f"  {entry['path']}")
+            if not self.interactive:
+                raise Stopped("nothing changed. An undo needs a terminal")
             self._confirm("Bring them back?", False)
             kept = [path for snapshot in found for path in self._undo_one(snapshot)]
             if kept:
@@ -1294,7 +1450,9 @@ class Engine:
     def _undo_one(self, snapshot: Snapshot) -> list[str]:
         kept = []
         for entry in reversed(list(snapshot.entries)):
+            self.before.look(Path(entry["path"]))
             if self._restore(snapshot, entry):
+                self.before.undone(Path(entry["path"]), snapshot.ours(entry))
                 snapshot.drop(entry)
             else:
                 kept.append(entry["path"])
@@ -1361,6 +1519,37 @@ _QUIET = {
     "never syncs from this machine",
     "is installed by its own program",
 }
+
+
+def _selection(state: State, found: list[Address], only: Sequence[str]) -> set[Address]:
+    """The items that the user asked for, by name or by group. A setting or an instruction
+    file that names a file brings that file with it."""
+    groups, names = set(only) & set(GROUPS), [n for n in only if n not in GROUPS]
+    if not only:
+        return set(found)
+    result = {u for u in found if group_of(u) in groups or (names and _selected(u, names))}
+    text = "\n".join(
+        _text(value)
+        for unit in result
+        for file, value in state.under(unit)
+        if file in SHARED_FILES or group_of(unit) == "instructions"
+    )
+    for unit in found:
+        path = unit[0].partition("/")[2].removeprefix("~/")
+        own = group_of(unit) in ("skills", "plugins") or unit[1]
+        if not own and path in text:
+            result.add(unit)
+    return result
+
+
+def _both(conflict: Conflict) -> Blob | None:
+    """Two instruction files that have no version in common, one after the other."""
+    here, there = conflict.local, conflict.remote
+    if conflict.base is not MISSING or not conflict.address[0].endswith(".md"):
+        return None
+    if not all(isinstance(b, Blob) and b.text is not None and not b.link for b in (here, there)):
+        return None
+    return Blob(f"{here.text.rstrip()}\n\n{there.text}".encode(), here.executable)
 
 
 def _selected(unit: Address, only: Sequence[str]) -> bool:

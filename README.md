@@ -2,7 +2,7 @@
 
 This project is a tool that backs up the user-level configuration of AI coding tools and keeps it in sync between machines. The first tools are Claude Code and Herdr. Codex and Cursor follow later. It runs on macOS, Windows, and Linux.
 
-The tool moves instructions, skills, plugins, styling, key bindings, and settings. Items that belong to an account, an employer, or a client stay on the machine by default. A guest mode for a workstation at another company, with no way to push from it, is the next step.
+The tool moves instructions, skills, plugins, styling, key bindings, and settings. Items that belong to an account, an employer, or a client stay on the machine by default. On a workstation at another company, use the guest mode. Nothing can leave that machine, and one command removes everything again.
 
 The project is at an early stage. Install it with [uv](https://docs.astral.sh/uv/). It also needs `git`, [gh](https://cli.github.com), and [gitleaks](https://github.com/gitleaks/gitleaks):
 
@@ -35,6 +35,15 @@ To work without GitHub, use an archive:
 aisync export backup.aisync.zip
 aisync restore backup.aisync.zip
 ```
+
+On a workstation of a client, take the archive with you, and run:
+
+```
+aisync setup backup.aisync.zip --guest --dry-run
+aisync setup backup.aisync.zip --guest
+```
+
+A repository works too: `aisync setup OWNER/NAME --guest`. To take only some groups, add for example `--only skills,styling`. At the end of your work there, run `aisync remove`. It brings back the files from before the setup.
 
 `aisync resolve`, `aisync classify`, and `aisync marker` store your decisions in `~/.local/state/aisync`, or in `%LOCALAPPDATA%\aisync` on Windows. They do not change the files of a tool.
 

@@ -194,17 +194,19 @@ Claude Code names a project folder after its full path, so the name holds the us
 
 ### 16. Setup and guest mode
 
-A new machine needs one command. `aisync setup <source>` takes a repository or an archive. It checks the machine, applies the portable set, installs plugins, and ends with a short list of manual steps.
+A new machine needs one command. `aisync setup <source>` takes a repository or an archive. It checks the machine, applies the portable set, and ends with a short list of manual steps. Claude Code itself installs the plugins that `settings.json` names, at its next start.
 
 With `--guest`, these rules also apply:
 
-- The machine only pulls. Push and vault commands are off, and no account layer applies.
+- Items arrive only through `aisync setup`. Each other command that exchanges data is off, and no account layer applies. A new command is off in guest mode until somebody adds it to a list.
 - The source is the portable repository or an archive. The tool does not need a personal GitHub sign-in on the machine. An archive works with no GitHub access. For updates, a read-only deploy key for the portable repository is enough.
-- The local state holds no account name and no marker list.
+- The local state holds no account name, no repository address, and no marker list. So an update needs the source again.
 - Settings that the company manages win. The tool reads them, reports each clash, and never tries to go around them.
 - Existing files on the machine stay. The first-sync rules in decision 8 apply.
 
 `aisync remove` ends the use of a machine. It puts back the files from before the setup, removes the plugins, skills, and secrets that the tool added, and deletes the local state. It asks before it touches a file that changed after the setup.
+
+Snapshots are for `aisync undo`, and the tool deletes old ones. So the removal has its own record. For each file, it holds the content from before the first write, and the last content that `aisync` wrote. For `~/.claude.json`, it holds only the top-level keys that `aisync` writes, because the rest is account data. With both contents, the tool can take back its own values and keep later changes of the user.
 
 An export holds only the portable set by default, so an archive is safe to carry to a client. An archive is a zip file with the repository layout and a manifest. The tool checks all paths and checksums before it uses one file. A full archive is the same zip file, encrypted in the age format. A restore has no last synced version to compare with, so it asks about each item that is different on the machine.
 
@@ -249,7 +251,7 @@ The last check of a push reads the final files, their names, and the rules. It s
 ```
 aisync init                 create or connect the repository, name this machine
 aisync setup <source>       set up a new machine, with --guest for a read-only machine
-aisync remove               remove everything that aisync added to this machine
+aisync remove               bring back the files from before aisync, or --keep-files
 aisync inventory            list the items and their classes, with no values
 aisync status               show local, remote, and conflicting changes
 aisync check [--target X]   run the analysis only

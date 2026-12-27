@@ -172,6 +172,7 @@ class Store:
     # Files of this machine that sync only because a pull brought a setting that names them.
     named: set[str] = field(default_factory=set)
     met_again: list[Address] = field(default_factory=list)
+    guest: bool = False  # only `aisync remove` ends guest mode
 
     @property
     def portable(self) -> Path:
@@ -201,6 +202,7 @@ class Store:
             (r.get("item", ""), tuple(r.get("key", ()))) for r in local.get("confirmed", [])
         }
         store.named = {str(name) for name in local.get("named", [])}
+        store.guest = bool(local.get("guest", False))
         return store
 
     def save(self) -> None:
@@ -212,6 +214,8 @@ class Store:
         confirmed = [{"item": i, "key": list(k)} for i, k in sorted(self.confirmed)]
         head = {"id": self.machine_id, "markers": self.markers, "confirmed": confirmed}
         head["named"] = sorted(self.named)
+        if self.guest:  # nothing here can name an account, a client, or a repository
+            head, connections = {"guest": True}, {}
         _write(
             self.folder / "machine.toml",
             head | self.local.tables() | connections,
@@ -396,8 +400,8 @@ class Store:
         return _with_owner(result)
 
     def _waits(self, item: Item, choice: Choice) -> bool:
-        if choice.cls is not SyncClass.SYNC or item.cls is SyncClass.SYNC:
-            return False
+        if self.guest or choice.cls is not SyncClass.SYNC or item.cls is SyncClass.SYNC:
+            return False  # nothing leaves a guest machine, so there is no question
         return not {(choice.item, choice.key), (item.file, item.key)} & self.confirmed
 
 
