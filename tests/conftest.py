@@ -41,7 +41,10 @@ def build(home: Path, os_name: str) -> Machine:
     claude = home / ".claude"
     hook = write(claude / "hooks/herdr-agent-state.sh", HERDR_HOOK)
     status = write(claude / "statusline.sh", "#!/bin/bash\n")
-    quoted = str(status) if os_name == "windows" else status.as_posix()
+    # Only a Windows home has backslashes, also when the tests for the others run on Windows.
+    status_path, hook_path = (
+        str(p) if os_name == "windows" else p.as_posix() for p in (status, hook)
+    )
     write(claude / "CLAUDE.md", "@~/.claude/AGENTS.md\nMail @nobody. `@~/.claude/code.md`\n")
     write(claude / "AGENTS.md", "Rules\n")
     write(claude / "code.md", "not imported\n")
@@ -67,11 +70,11 @@ def build(home: Path, os_name: str) -> Machine:
             },
             "hooks": {
                 "SessionStart": [
-                    {"hooks": [{"type": "command", "command": f"bash '{hook}' session"}]},
+                    {"hooks": [{"type": "command", "command": f"bash '{hook_path}' session"}]},
                     {"hooks": [{"type": "command", "command": "echo hello"}]},
                 ]
             },
-            "statusLine": {"type": "command", "command": f'bash "{quoted}"'},
+            "statusLine": {"type": "command", "command": f'bash "{status_path}"'},
             "enabledPlugins": {"a@claude-plugins-official": True, "b@acme-tools": False},
         },
     )

@@ -4,7 +4,7 @@
 - [x] 1.2 Add a test fixture that builds fake home folders for macOS, Linux, WSL, and Windows
 - [x] 1.3 Add CI on macOS, Linux, and native Windows, with the full test suite on each
 - [x] 1.4 Add a gitleaks scan in CI, and a rule that fixtures use invented data only
-- [ ] 1.5 Test the install with uv from the public repository on a machine with no GitHub sign-in
+- [x] 1.5 Test the install with uv from the public repository on a machine with no GitHub sign-in
 - [x] 1.6 Add `aisync doctor` with checks for `git`, `gh`, `gitleaks`, and the keychain
 - [ ] 1.7 Add a license after the owner picks one
 
