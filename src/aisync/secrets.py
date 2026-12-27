@@ -28,6 +28,11 @@ _NAME = re.compile(
 )
 # These names can also mean a key of the keyboard, or a table. So the value counts too.
 _MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I)
+# In a table of environment variables, there are no keys of the keyboard. So the name decides,
+# also for a value that is made of plain words, for example `correct-horse`.
+_ENV_NAME = re.compile(
+    r"encryption|signing|(?:^|[_-])(?:key|salt|pin|login|pwd)$|(?<!by)(?<!com)pass$", re.I
+)
 # In a file with any meaning, `tokenizer` and `password_field` are normal names. So there the
 # name must end like this, or the value must hold a long part with letters and digits.
 _SURE = re.compile(
@@ -104,11 +109,19 @@ def _part(value: str) -> str | None:
 
 def _harmless(value: str) -> bool:
     """Values in an MCP environment that are plain settings."""
-    if _URL_USER.search(value) or _URL_QUERY.search(value):
+    return _switch(value) or (_words(value) and not _holds_login(value))
+
+
+def _holds_login(value: str) -> bool:
+    return bool(_URL_USER.search(value) or _URL_QUERY.search(value))
+
+
+def _switch(value: str) -> bool:
+    """A number, a switch, an address, or a path. These are plain with any name."""
+    if _holds_login(value):
         return False
     return bool(
-        re.fullmatch(r"\d{1,6}", value)
-        or _words(value)
+        re.fullmatch(r"\d{1,6}|true|false|yes|no|on|off", value, re.I)
         or re.match(r"(?:https?://|~/|\.{1,2}/|[A-Za-z]:[\\/])", value)
         or re.match(rf"/(?:{_TOP_FOLDERS})(?:/|$)", value)
     )
@@ -127,6 +140,11 @@ def _maybe(name: str, value: str) -> bool:
     return bool(_MAYBE.search(name)) and long and not (_harmless(value) or _CHORD.fullmatch(value))
 
 
+def _in_env(name: str, value: str) -> bool:
+    number = re.fullmatch(r"\d+", value) and re.search(r"(?:pin|pass|pwd)$", name, re.I)
+    return bool(_ENV_NAME.search(name)) and (bool(number) or not _switch(value))
+
+
 def in_value(piece: Piece) -> Iterator[tuple[str, str]]:
     """Secret values in one structured value, each with the reason."""
     name, value = piece.key[-1], piece.text
@@ -137,11 +155,13 @@ def in_value(piece: Piece) -> Iterator[tuple[str, str]]:
         if name.lower() not in _HARMLESS_HEADERS:
             whole = "MCP header"
     elif server and "env" in piece.key:
-        if _NAME.search(name) or _MAYBE.search(name) or not _harmless(value):
+        if _NAME.search(name) or _in_env(name, value) or not _harmless(value):
             whole = "MCP environment"
     elif (
-        _NAME.search(name) and " " not in value.strip() and not re.fullmatch(r"\d{1,7}", value)
-    ) or _maybe(name, value):
+        (piece.key[:1] == ("env",) and _in_env(name, value))
+        or (_NAME.search(name) and " " not in value.strip() and not re.fullmatch(r"\d{1,7}", value))
+        or _maybe(name, value)
+    ):
         whole = "key name"
     # Settings with a command, for example apiKeyHelper, hold a program and not a value.
     if whole and not (name.lower().endswith("helper") or name == "command"):

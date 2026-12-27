@@ -10,9 +10,13 @@ class NoTerminal(RuntimeError):
     pass
 
 
+def agent() -> bool:
+    return any(os.environ.get(name) for name in AGENTS)
+
+
 def attended() -> bool:
     """An agent can also give a terminal to a command. Then nobody else sees the questions."""
-    if any(os.environ.get(name) for name in AGENTS):
+    if agent():
         return False
     return sys.stdin.isatty() and sys.stdout.isatty()
 

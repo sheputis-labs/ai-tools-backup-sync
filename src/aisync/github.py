@@ -13,6 +13,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from .programs import required
+
 HOST = "github.com"
 Run = Callable[[list[str], Mapping[str, str]], tuple[int, str, str]]
 
@@ -46,8 +48,8 @@ class Repo:
 def run_gh(args: list[str], env: Mapping[str, str]) -> tuple[int, str, str]:
     try:
         done = subprocess.run(
-            ["gh", *args], env=dict(env), capture_output=True, text=True, encoding="utf-8",
-            timeout=60, check=False, stdin=subprocess.DEVNULL,
+            [required("gh"), *args], env=dict(env), capture_output=True, text=True,
+            encoding="utf-8", timeout=60, check=False, stdin=subprocess.DEVNULL,
         )  # fmt: skip
     except FileNotFoundError:
         raise GitHubError("the program gh is not installed") from None

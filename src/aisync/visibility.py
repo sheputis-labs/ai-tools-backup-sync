@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .private import write_private
+from .programs import required
 
 # Hosts that only one network knows. `host.docker.internal` is the same on each machine.
 PRIVATE_NAME = re.compile(
@@ -23,6 +24,17 @@ PRIVATE_NAME = re.compile(
     r"(?:local|localdomain|internal|intra|intranet|lan|corp|home\.arpa)(?![\w-]|\.\w)",
     re.I,
 )
+
+PRIVATE_IP = re.compile(
+    r"(?<![\w.])(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}"
+    r"|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})(?![\w.])"
+)
+
+
+def private_host(text: str) -> re.Match[str] | None:
+    """A name or an address of one network, in any text."""
+    return PRIVATE_NAME.search(text) or PRIVATE_IP.search(text)
+
 
 # A server in a company network can answer without a sign-in too, so only these hosts count.
 HOSTS = {"github.com", "gitlab.com", "bitbucket.org", "codeberg.org"}
@@ -36,6 +48,7 @@ _NO_ACCESS = re.compile(
     rb"|error: 40[134]",
     re.I,
 )
+
 Ask = Callable[[str], bool | None]
 LONGEST = timedelta(days=30)  # an old answer without a new one does not count
 
@@ -65,8 +78,9 @@ def ask_host(url: str) -> bool | None:
         env |= {"HOME": empty, "USERPROFILE": empty, "XDG_CONFIG_HOME": empty, "LC_ALL": "C"}
         env |= {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GCM_INTERACTIVE": "never"}
         options = ["-c", "credential.helper=", "-c", "core.askPass=", "-c", "protocol.allow=never"]
-        command = ["git", *options, "-c", "protocol.https.allow=always", "ls-remote", url, "HEAD"]
+        ask = ["-c", "protocol.https.allow=always", "ls-remote", url, "HEAD"]
         try:
+            command = [required("git"), *options, *ask]
             done = subprocess.run(
                 command, env=env, cwd=empty, capture_output=True, timeout=15, check=False,
                 stdin=subprocess.DEVNULL,

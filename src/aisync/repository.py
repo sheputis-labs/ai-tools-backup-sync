@@ -13,6 +13,8 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 
+from .programs import required
+
 Tree = dict[str, bytes]
 BRANCH = "main"
 FETCHED = ".git/aisync-fetched"  # git changes its own file also if a fetch fails
@@ -52,7 +54,11 @@ class Repository:
         return (self.folder / ".git").is_dir()
 
     def _run(self, *args: str, data: bytes | None = None) -> subprocess.CompletedProcess:
-        command = ["git", *(part for option in _SAFE for part in ("-c", option)), *args]
+        try:
+            program = required("git")
+        except FileNotFoundError:
+            raise RepositoryError("git is not installed") from None
+        command = [program, *(part for option in _SAFE for part in ("-c", option)), *args]
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
             if name in os.environ:
@@ -65,8 +71,6 @@ class Repository:
                 command, cwd=self.folder, env=env, input=data, capture_output=True,
                 timeout=self.limit, check=False,
             )  # fmt: skip
-        except FileNotFoundError:
-            raise RepositoryError("git is not installed") from None
         except subprocess.TimeoutExpired:
             raise RepositoryError(f"git {args[0]} did not finish") from None
 
