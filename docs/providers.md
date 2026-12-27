@@ -6,9 +6,9 @@ This file lists each provider, harness, and app that `aisync` knows. For each on
 
 | Provider | Inventory | Analysis | Push, pull, and backup |
 |---|---|---|---|
-| Claude Code | Works | Works, without key bindings | Not built yet |
-| Herdr (terminal) | Works | Works, without key bindings | Not built yet |
-| Herdr app (desktop) | Works | Works, without key bindings | Not built yet |
+| Claude Code | Works | Works | Not built yet |
+| Herdr (terminal) | Works | Works | Not built yet |
+| Herdr app (desktop) | Works | Works | Not built yet |
 | Codex | Planned | Planned | Planned |
 | Cursor | Planned | Planned | Planned |
 
@@ -30,6 +30,26 @@ Nothing leaves your machine today, because push does not exist yet. "Syncs" mean
 A marker is a term that must not leave this machine, for example a client name. The tool finds your email address, GitHub accounts, host name, and git organizations by itself. Add other terms with `aisync marker`. The list stays on this machine.
 
 The tables below come from the adapter files. The first rule that matches wins, and an earlier rule for something inside a folder wins over a later rule for the folder.
+
+## Key bindings
+
+This applies to all three tools.
+
+- The Cmd key exists only on macOS. A binding with Cmd goes to Windows or Linux only through a key map that you confirm. Without a map, it stays on macOS.
+- `aisync resolve` proposes a key map. It avoids keys that are in use, keys of the operating system, and keys that terminal programs need.
+- If two bindings get the same key, the sync stops until you change the map.
+- On Windows, Ctrl+Alt is the AltGr key on many keyboards and types characters. The analysis reports it.
+
+## Secrets
+
+This applies to all three tools.
+
+- The repository gets a placeholder such as `${aisync:secret:NAME}`, and never the value. The value stays in the keychain of the machine. Without a keychain, it goes to a file that only you can read.
+- The tool looks at key names, MCP `env`, `headers`, arguments, and web addresses. It also runs `gitleaks` on all text. Without `gitleaks`, a push stops.
+- A secret in plain text, for example in `CLAUDE.md`, stops the push until you decide.
+- `aisync secrets fill` asks for each missing value with hidden input. You can skip a value. The items that need it then stay as they are.
+- `aisync secrets backup` writes an encrypted vault for your private repository. Your Master Password opens it, and nobody can recover that password. The public `age` program opens the vault too.
+- Sign-in credentials never go to the repository or the vault.
 
 ## Claude Code
 
@@ -63,7 +83,7 @@ Important:
 - Skills and plugins from claude.ai follow your account by themselves.
 - A mod in `dev-mods/` has no marketplace. Without a sync, this machine has the only copy.
 - On Windows, the status line runs in Git Bash, or in PowerShell without Git Bash.
-- Secret detection is not built yet (task group 6). It must work before the first push.
+- `keybindings.json` syncs. Claude Code keeps some keys for itself, for example Ctrl+C, and the analysis reports a binding for one of them.
 
 ## Herdr (terminal)
 
@@ -96,18 +116,26 @@ Folder: `~/.config/herdr-app`, or the folder in `HERDR_APP_HOME`. The Windows fo
 | Never syncs | `AGENTS.md`<br>`CLAUDE.md`<br>`*.d.ts`<br>`frame`<br>`icons`<br>`view.json`<br>`window.json`<br>`windows.json`<br>`seen.json`<br>`installed.json`<br>`data`<br>`telemetry`<br>`update-notes*`<br>`*.sock`<br>`*.error`<br>`*.reset-*`<br>`*.corrupt-*`<br>`.DS_Store`<br>`shared.json > *` (state of this machine) |
 <!-- end -->
 
-The tool compares mods and layouts with `installed.json`, the record of the shipped files:
+The tool compares mods and layout names with `installed.json`, the record of the shipped files:
 
 | Item | Result |
 |---|---|
 | Mod that Herdr shipped, with no change | Never syncs |
 | Mod that you made, or a shipped mod with changes | Syncs |
 | Layout that you made | Syncs |
-| Layout with a shipped name | You decide first. Herdr hashes layouts in a form that is not public |
+
+For `keys.json`, `themes/`, and layouts with a shipped name, the tool looks in the installed Herdr program, which contains a copy of each file that it ships:
+
+| Item | Result |
+|---|---|
+| The program contains the same file | Never syncs, because you made no changes |
+| `keys.json` with changes | Only your changes sync. Each machine keeps the default keys of its own system |
+| Theme or layout with changes | Syncs |
+| The program is not on this machine | You decide first |
 
 Important:
 
-- An untouched `keys.json` gets new default shortcuts on a Herdr upgrade. An edited file does not. Do not sync it if you made no changes.
+- An untouched `keys.json` gets new default shortcuts on a Herdr upgrade. An edited file does not.
 - Herdr writes `AGENTS.md`, `*.d.ts`, `frame/`, and `icons/` again at each start. Put your notes in `AGENTS.local.md`.
 - Mods, `programs.json`, and `settings.json` can start programs. A pull will ask for approval.
 - Herdr adds `jsconfig.json` and `gpui-kit.d.ts` to mod folders. The tool ignores these files.

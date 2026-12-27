@@ -14,6 +14,8 @@ uvx --from git+https://github.com/sheputis-labs/ai-tools-backup-sync aisync doct
 
 `aisync resolve`, `aisync classify`, and `aisync marker` store your decisions in `~/.local/state/aisync`, or in `%LOCALAPPDATA%\aisync` on Windows. They do not change the files of a tool.
 
+`aisync secrets` manages secret values. They stay in the keychain of the machine, and a Master Password can encrypt a backup of them. Install [gitleaks](https://github.com/gitleaks/gitleaks) first, because the secret scan needs it.
+
 The output does not hold secrets, but it can hold paths, server names, and plugin names. Read it before you share it.
 
 - [Proposal](openspec/changes/add-backup-sync-core/proposal.md): the reason and the scope.

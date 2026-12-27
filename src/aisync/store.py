@@ -6,8 +6,6 @@ this machine. A decision goes to the portable file only if its content is safe t
 """
 
 import hashlib
-import os
-import tempfile
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -18,6 +16,7 @@ import tomlkit
 from .keys import KeyMap
 from .machine import Machine
 from .model import Item, SyncClass
+from .private import write_private
 from .variables import check_name
 
 FORMAT = 1
@@ -238,16 +237,8 @@ def _read(file: Path) -> dict:
 
 
 def _write(file: Path, tables: Mapping) -> None:
-    """Replace the file in one step. Only the user can read it."""
-    file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    handle, name = tempfile.mkstemp(dir=file.parent, prefix=".aisync-")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(tomlkit.dumps({k: v for k, v in tables.items() if v not in ({}, [], "")}))
-        os.replace(name, file)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
+    text = tomlkit.dumps({k: v for k, v in tables.items() if v not in ({}, [], "")})
+    write_private(file, text.encode())
 
 
 @dataclass(frozen=True)

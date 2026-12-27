@@ -5,8 +5,18 @@ import pytest
 
 from aisync.documents import parse
 from aisync.layers import Edit, LayerError, layer_folders, merge, plan_edits, write_back
-from aisync.portable import RoundTripError, capture_text, capture_value, render_value, same
-from aisync.variables import MissingVariables, VariableError, Variables
+from aisync.portable import RoundTripError, same
+from aisync.secrets import Placeholders, capture_item, capture_piece
+from aisync.variables import MissingVariables, VariableError, Variables, map_strings
+
+
+def capture_text(text, variables):
+    return capture_piece(text, variables, Placeholders(), {})
+
+
+def capture_value(value, variables):
+    return capture_item(value, (), variables, Placeholders(), [])
+
 
 MAC = Variables({"home": "/Users/jo", "claude_home": "/Users/jo/.claude", "projects": "/srv/code"})
 LINUX = Variables({"home": "/home/jo", "claude_home": "/cfg", "projects": "/data/p"})
@@ -88,14 +98,14 @@ def test_values_keep_their_types():
     value = {"a": [1, 1.0, True, None, "/Users/jo/x"], "/Users/jo": {}}
     portable = capture_value(value, MAC)
     assert portable == {"a": [1, 1.0, True, None, "${aisync:home}/x"], "${aisync:home}": {}}
-    assert same(render_value(portable, MAC), value)
+    assert same(map_strings(portable, MAC.render), value)
     assert not same({"a": 1}, {"a": True})
     toml = parse('[p]\nd = "/srv/code"\n', "toml").data["p"]
     assert capture_value(toml, MAC) == {"d": "${aisync:projects}"}
 
 
 def test_wrong_round_trip_stops(monkeypatch):
-    monkeypatch.setattr(MAC, "render", lambda text: text + "x")
+    monkeypatch.setattr(MAC, "render", lambda text, secrets: text + "x")
     with pytest.raises(RoundTripError):
         capture_text("a", MAC)
 

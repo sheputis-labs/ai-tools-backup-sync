@@ -79,7 +79,7 @@ The analysis reads each binding into a common form: modifiers, key, context, and
 
 A plain change from Cmd to Ctrl is not safe. On the first machine, the default Herdr app keys give 10 direct collisions, for example `cmd-1` with `ctrl-1` and `cmd-v` with `ctrl-v`. It also takes `ctrl-d` and `ctrl-w` from the shell. So the tool proposes a key map, and the user confirms it. Without a confirmed map, a binding goes only to machines with the same operating system.
 
-For Herdr app keys, only the differences from the defaults sync. The tool stores a default file for each operating system and app version, captured by the user from a clean `HERDR_APP_HOME`. If no default file is available, the whole file syncs only between machines with the same operating system.
+For Herdr app keys, only the differences from the defaults sync. The installed Herdr program contains its default files, so the tool reads them from the program file and opens no window. The program holds the defaults of some earlier versions too, and the tool uses the set that is closest to the live file. If the program is not on the machine, the user decides about the file.
 
 ### 6. Findings
 
@@ -273,5 +273,5 @@ The first run on the first machine only reads: `init`, `check`, `resolve`. The f
 
 ## Open Questions
 
-1. Can a clean `HERDR_APP_HOME` produce the default keys without a signed-in window? A test in task 5.4 answers this.
+1. Answered in task 5.4: a clean `HERDR_APP_HOME` stays empty until the app opens a window. The default files are in the program file. This was tested on macOS only, so Windows and Linux need the same test.
 2. Does the Herdr app use `~/.config/herdr-app` on Windows too? Its documentation names no other folder. A test on Windows must confirm it.

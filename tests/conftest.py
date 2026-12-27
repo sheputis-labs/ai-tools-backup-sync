@@ -3,7 +3,9 @@
 import json
 from pathlib import Path
 
+import keyring
 import pytest
+from keyring.backends import fail
 
 from aisync.herdr import fnv1a
 from aisync.machine import Machine
@@ -17,6 +19,12 @@ SECRETS = [
     "FAKE-transcript",
     "FAKE-memory",
 ]
+
+
+@pytest.fixture(autouse=True)
+def no_real_keychain():
+    """No test can read or change the keychain of the developer."""
+    keyring.set_keyring(fail.Keyring())
 
 
 def write(path: Path, content: str | dict) -> Path:
