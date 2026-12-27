@@ -4,7 +4,7 @@ import random
 import pytest
 
 from aisync.documents import parse
-from aisync.layers import Edit, LayerError, layer_folders, merge, plan_edits, write_back
+from aisync.layers import Edit, LayerError, layer_prefixes, merge, plan_edits, write_back
 from aisync.portable import RoundTripError, same
 from aisync.secrets import Placeholders, capture_item, capture_piece
 from aisync.variables import MissingVariables, VariableError, Variables, map_strings
@@ -173,13 +173,10 @@ def test_random_changes_merge_to_the_new_data():
     assert done > 1500
 
 
-def test_layer_folders_for_wsl(tmp_path):
-    found = layer_folders(tmp_path / "p", tmp_path / "s", "wsl", ["work"], "m1")
-    names = [f.relative_to(tmp_path).as_posix() for f in found]
-    assert names == [
-        "p/base",
-        "p/layers/os/linux",
-        "p/layers/os/wsl",
-        "p/layers/role/work",
-        "s/layers/machine/m1",
+def test_layers_for_wsl():
+    assert layer_prefixes("wsl", ["work"]) == [
+        "base",
+        "layers/os/linux",
+        "layers/os/wsl",
+        "layers/role/work",
     ]

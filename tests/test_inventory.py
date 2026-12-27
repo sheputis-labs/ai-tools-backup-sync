@@ -114,9 +114,9 @@ def test_broken_settings_file_is_reported(mac):
 
 
 def test_import_outside_the_folder_and_import_loop(mac):
-    outside = write(mac.home / "notes/team.md", "@~/.claude/CLAUDE.md\n")
+    write(mac.home / "notes/team.md", "@~/.claude/CLAUDE.md\n")
     write(mac.home / ".claude/CLAUDE.md", "@~/notes/team.md\n")
-    assert classes(mac, "claude")[outside.as_posix()] == "ask"
+    assert classes(mac, "claude")["~/notes/team.md"] == "ask"
 
 
 def test_symlink_is_stored_as_a_link(mac):

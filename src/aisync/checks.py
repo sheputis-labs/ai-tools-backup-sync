@@ -253,13 +253,18 @@ def programs_of(item: Item, item_pieces: Iterable[Piece], lines: Iterable[str]) 
     return found - MAC_ONLY - LINUX_ONLY - WINDOWS_ONLY
 
 
+def bad_name(name: str) -> bool:
+    """True for a name that Windows does not allow."""
+    return bool(_BAD_NAME.search(name) or _RESERVED.fullmatch(name))
+
+
 def file_names(entries: Iterable[tuple[Item, str]]) -> Iterator[Finding]:
     """Names that Windows does not allow, and names that differ only in case."""
     by_case: dict[str, dict[str, Item]] = defaultdict(dict)
     for item, name in entries:
         full = f"{item.path}/{name}" if name else item.path
         by_case[f"{item.tool}/{full}".lower()][full] = item
-        bad = [p for p in full.split("/") if _BAD_NAME.search(p) or _RESERVED.fullmatch(p)]
+        bad = [p for p in full.split("/") if bad_name(p)]
         if bad:
             yield Finding(
                 "file-name",

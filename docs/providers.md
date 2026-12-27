@@ -6,13 +6,13 @@ This file lists each provider, harness, and app that `aisync` knows. For each on
 
 | Provider | Inventory | Analysis | Push, pull, and backup |
 |---|---|---|---|
-| Claude Code | Works | Works | Not built yet |
-| Herdr (terminal) | Works | Works | Not built yet |
-| Herdr app (desktop) | Works | Works | Not built yet |
+| Claude Code | Works | Works | Built and tested, but not connected to GitHub yet |
+| Herdr (terminal) | Works | Works | Built and tested, but not connected to GitHub yet |
+| Herdr app (desktop) | Works | Works | Built and tested, but not connected to GitHub yet |
 | Codex | Planned | Planned | Planned |
 | Cursor | Planned | Planned | Planned |
 
-Nothing leaves your machine today, because push does not exist yet. "Syncs" means that the item will be part of a push.
+Nothing leaves your machine today. The push stops until the check for a private repository exists (task group 8). "Syncs" means that the item is part of a push.
 
 ## What the results mean
 
@@ -30,6 +30,19 @@ Nothing leaves your machine today, because push does not exist yet. "Syncs" mean
 A marker is a term that must not leave this machine, for example a client name. The tool finds your email address, GitHub accounts, host name, and git organizations by itself. Add other terms with `aisync marker`. The list stays on this machine.
 
 The tables below come from the adapter files. The first rule that matches wins, and an earlier rule for something inside a folder wins over a later rule for the folder.
+
+## Push and pull
+
+This applies to all three tools.
+
+- A push and a pull show a plan first. `--dry-run` stops after the plan.
+- Changes on two machines join by key, by line, or by list entry. If both machines changed the same place, the pull asks you. Your file never gets conflict marks.
+- Content that can run code needs your approval in a terminal, and `--yes` does not count. Examples are hooks, the status line, MCP servers, skills, mods, permission rules, and environment values.
+- Before each write, the tool keeps a copy of the old file. `aisync undo` brings back the files of the last pull. The tool keeps 20 snapshots.
+- A snapshot holds the live files, so it can hold secrets. Only your user can read it.
+- An item without a class, or with a local class, stays as it is on both sides.
+- A deletion spreads to your other machines. If a push deletes more than 5 items, the tool asks again. If the folder of a tool is missing, the tool deletes nothing.
+- Images and other binary files sync without a secret scan.
 
 ## Key bindings
 
@@ -69,7 +82,7 @@ The tool decides these items by their content:
 | Item | Result |
 |---|---|
 | Status line script, and scripts that a hook or a helper names | Sync, also without a rule for the file name |
-| Files that `CLAUDE.md` imports with `@` | Sync inside the Claude folder. Outside it, you decide first |
+| Files that `CLAUDE.md` imports with `@` | Sync inside the Claude folder. For other files in your home folder, you decide first. Files outside your home folder stay local |
 | Hooks in `settings.json` | Sync, one by one. A hook that Herdr manages is installed again with `herdr integration install claude` |
 | `enabledPlugins` and `extraKnownMarketplaces` | The official marketplace syncs. All others stay local, because the tool cannot confirm yet that they are public |
 | MCP servers of the user | A local command syncs. A server on a private host stays local. For another remote server, you decide first |
@@ -101,6 +114,7 @@ Folder: `~/.config/herdr` on macOS and Linux, `%APPDATA%\herdr` on Windows. `HER
 Important:
 
 - Saved SSH machines stay local. Herdr does not document their file, so a later version reads `herdr machine list`.
+- After a pull, the tool runs `herdr config check` and loads the new configuration.
 - A Herdr plugin that is linked from a local folder needs a copy of its source.
 - Comments in `config.toml` stay in place.
 

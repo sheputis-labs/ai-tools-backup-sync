@@ -30,18 +30,24 @@ def inventory(machine: Machine) -> list[Item] | None:
     if not machine.env.get("CLAUDE_CONFIG_DIR"):
         items |= _state_file(machine)
     state = root if machine.env.get("CLAUDE_CONFIG_DIR") else machine.home
+    if _data(state / ".claude.json").get("mcpServers") == {}:
+        items.pop((".claude.json", ("mcpServers",)), None)
     for item in _mcp_servers(state / ".claude.json"):
         items.pop((item.path, ("mcpServers",)), None)
         items[item.path, item.key] = item
     settings = _data(root / "settings.json")
+    # An empty table holds no item, and it must not stop new content from a pull.
+    for name in ("hooks", "enabledPlugins", "extraKnownMarketplaces"):
+        if settings.get(name) == {}:
+            items.pop(("settings.json", (name,)), None)
     for item in (*_hooks(settings, machine), *_plugins(settings)):
         items.pop((item.path, item.key[:1]), None)
         items[item.path, item.key] = item
     for file in _imports(machine, root / "CLAUDE.md"):
-        _reference(items, root, file, "instructions", executable=False)
+        _reference(items, machine, file, "instructions", executable=False)
     for command in _commands(settings):
         for file in script_files(command, machine):
-            _reference(items, root, file, "scripts", executable=True)
+            _reference(items, machine, file, "scripts", executable=True)
     return sorted(items.values(), key=lambda i: (i.path, i.key))
 
 
@@ -195,12 +201,13 @@ def _imports(machine: Machine, start: Path) -> list[Path]:
     return found
 
 
-def _reference(items: dict, root: Path, file: Path, group: str, *, executable: bool) -> None:
+def _reference(items: dict, machine: Machine, file: Path, group: str, *, executable: bool) -> None:
     """Add a file that the configuration names, or improve its unknown entry."""
-    inside = _relative(root, file)
+    inside = _relative(ADAPTER.folder(machine), file)
     if inside is None:
         note = "outside the Claude folder"
-        path = file.as_posix()
+        home = _relative(machine.home, file)
+        path = f"~/{home}" if home else file.as_posix()
         items[path, ()] = Item("claude", path, SyncClass.ASK, group, (), note, executable)
         return
     owner = next((i for i in items.values() if not i.key and _covers(i.path, inside)), None)

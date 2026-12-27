@@ -1,0 +1,117 @@
+"""What the repository can write on this machine, and what needs approval first.
+
+Someone who can write to the repository must not get code or credentials onto a machine. So
+unknown content counts as executable, and content that never syncs is refused.
+"""
+
+from collections.abc import Mapping
+from typing import Any
+
+from .adapter import Rule, find, load_adapter
+from .checks import bad_name
+from .model import SyncClass
+from .state import MISSING, Address, Blob, State
+
+ADAPTERS = {name: load_adapter(name) for name in ("claude", "herdr", "herdr-app")}
+_UNITS = {
+    ("claude", "skills"): 3,
+    ("claude", "agents"): 3,
+    ("claude", "commands"): 3,
+    ("claude", "workflows"): 3,
+    ("claude", "output-styles"): 3,
+    ("claude", "dev-mods"): 4,
+    ("herdr-app", "mods"): 3,
+}
+_KEY_UNITS = {
+    "claude/settings.json": {
+        "hooks": 2,
+        "env": 2,
+        "enabledPlugins": 2,
+        "extraKnownMarketplaces": 2,
+        "modelSettings": 2,
+    },
+    "claude/.claude.json": {"mcpServers": 2},
+    "herdr/config.toml": {"keys": 2, "terminal": 2},
+}
+
+
+def unit_of(address: Address) -> Address:
+    """The item that a user decides about: a whole skill, one hook event, one setting."""
+    file, key = address
+    if key:
+        if file == "claude/keybindings.json":
+            return file, key[:2]
+        if file == "herdr-app/keys.json":
+            return file, key[:3]
+        if file.split("/")[1] in ("themes", "layouts"):
+            return file, ()
+        return file, key[: _KEY_UNITS.get(file, {}).get(key[0], 1)]
+    parts = file.split("/")
+    return "/".join(parts[: _UNITS.get(tuple(parts[:2]), len(parts))]), ()
+
+
+def label(unit: Address) -> str:
+    return " > ".join((unit[0], *unit[1]))
+
+
+def _rule(address: Address) -> Rule | None:
+    """The adapter rule for an address, or for the closest folder or table above it."""
+    file, key = address
+    tool, _, path = file.partition("/")
+    adapter = ADAPTERS[tool]
+    if key and path in adapter.keys:
+        return _first(adapter.keys[path], key)
+    return _first(adapter.paths, tuple(path.split("/")))
+
+
+def _first(rules: tuple[Rule, ...], path: tuple[str, ...]) -> Rule | None:
+    for end in range(1, len(path) + 1):
+        rule = find(rules, path[:end], container=end < len(path))
+        if rule is not None:
+            return rule
+    return None
+
+
+def refusal(address: Address) -> str:
+    """The reason why an address of the repository is not valid. Empty if it is valid."""
+    file, key = address
+    parts = file.split("/")
+    if parts[0] not in ADAPTERS or len(parts) < 2:
+        return "is not a file of a known tool"
+    outside = parts[:2] == ["claude", "~"] and len(parts) > 2
+    names = parts[2:] if outside else parts[1:]
+    if any(p in ("", ".", "..", "~", ".git") or bad_name(p) for p in names):
+        return "has a path that is not valid"
+    if outside or key[:1] == ("mcpServers",):
+        return ""
+    rule = _rule(address)
+    if rule and (rule.cls is SyncClass.NEVER or rule.locked):
+        return "never syncs"
+    return ""
+
+
+def needs_approval(address: Address, value: Any) -> bool:
+    """True for content that can run code or give more rights to an agent."""
+    file, key = address
+    if value is MISSING:
+        return False
+    if isinstance(value, Blob) and (value.executable or value.link):
+        return True
+    if file == "herdr-app/keys.json":
+        return _runs(value)
+    if file.startswith(("claude/themes/", "herdr-app/themes/", "herdr-app/layouts/")):
+        return False
+    if file.startswith("claude/~/") or key[:1] in (("env",), ("mcpServers",)):
+        return True
+    rule = _rule(address)
+    return rule is None or rule.cls is not SyncClass.SYNC or rule.executable
+
+
+def _runs(action: Any) -> bool:
+    if isinstance(action, Mapping):
+        return "command" in action or any(_runs(v) for v in action.values())
+    return isinstance(action, str) and action.startswith(("send:", "run:", "exec:"))
+
+
+def unit_needs_approval(state: State, unit: Address) -> bool:
+    return any(needs_approval((f, unit[1]), v) for f, v in state.under(unit))
