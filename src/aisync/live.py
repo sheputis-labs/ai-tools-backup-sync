@@ -22,7 +22,7 @@ from .herdr import UNCHANGED, app_key_changes
 from .inventory import collect, locate
 from .machine import Machine
 from .model import Item, SyncClass
-from .policy import refusal
+from .policy import folded, refusal
 from .portable import RoundTripError, same
 from .private import restrict
 from .secrets import MissingSecrets, Placeholders, capture_item, capture_piece
@@ -197,6 +197,7 @@ def _one(
             text = str(error) if not isinstance(error, OSError) else "cannot read the file"
             local.held[reader.portable(address)] = text
             local.stopped.add(reader.portable(address))
+            local.broken.add(item.tool)  # nobody can tell which files it names
 
 
 class _Reader:
@@ -363,7 +364,12 @@ class Writer:
         """True if something is at this place that the comparison did not see. That can be a
         name in another case, a link, or a file that does not sync."""
         blob, path = self.target.files.get(file), self.path(file)
-        if blob is None or file in self.local.state.files or not os.path.lexists(path):
+        if not os.path.lexists(path) or file in SHARED_FILES or self.renamed(file):
+            return False
+        if is_data(file):
+            new = file in self.target.data and file not in self.local.state.data
+            return new and not still_there(path, self.machine.home)
+        if blob is None or file in self.local.state.files:
             return False
         if any(file == d or file.startswith(d + "/") for d in self.local.default):
             return False
@@ -374,6 +380,12 @@ class Writer:
             content = blob.content if text is None else self.values.render(text).encode()
             return path.read_bytes().replace(b"\r\n", b"\n") != content.replace(b"\r\n", b"\n")
         return True
+
+    def renamed(self, file: str) -> str:
+        """The old name of a file, if the target has it in another case only. On macOS and
+        Windows, both names are the same file."""
+        gone = self.local.state.names() - self.target.names()
+        return next((old for old in gone if folded(old) == folded(file)), "")
 
     def _check_parents(self, file: str, path: Path) -> None:
         if file.split("/")[1] == "~" or file in SHARED_FILES:

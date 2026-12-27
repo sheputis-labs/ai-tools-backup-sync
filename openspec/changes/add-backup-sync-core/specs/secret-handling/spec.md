@@ -22,6 +22,10 @@ The system SHALL replace each secret with a named placeholder. It SHALL keep the
 - **WHEN** the user replaces a token in the live file
 - **THEN** the next push updates the local value and the placeholder stays the same
 
+#### Scenario: Stored value that is no secret
+- **WHEN** a stored value is also the name of a file, so that the last check of a push stops
+- **THEN** the message names the secret and the command `aisync secrets forget`, which removes the value from this machine
+
 ### Requirement: Prompt for missing values
 During a pull or restore, the system SHALL ask for each secret that has no local value and no vault value. The prompt SHALL show the name and the items that need it, and the purpose if this machine knows it. The input MUST be hidden. The user SHALL be able to skip a value.
 

@@ -1,8 +1,10 @@
 """Read and write JSON and TOML without loss of unknown keys, order, or TOML comments."""
 
+import codecs
 import json
 import re
 from collections.abc import Iterator, Mapping, MutableMapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -93,3 +95,24 @@ def strings(value: Any, key: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, 
     elif isinstance(value, list):
         for number, child in enumerate(value):
             yield from strings(child, (*key, str(number)))
+
+
+def readable(content: bytes) -> tuple[str | None, bool]:
+    """The text of a file, and True if it is not UTF-8. None for an image and similar files."""
+    with suppress(UnicodeDecodeError):
+        text = content.decode("utf-8-sig")
+        if "\0" not in text:
+            return text, False
+    if content.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return content.decode("utf-32", "replace"), True
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return content.decode("utf-16", "replace"), True
+    half = max(len(content) // 2, 1)
+    for name, zeros in (("utf-16-le", content[1::2]), ("utf-16-be", content[::2])):
+        if zeros.count(0) > half * 0.6:
+            return content.decode(name, "replace"), True
+    start = content[:4096]
+    control = sum(b < 9 or (13 < b < 32 and b != 27) for b in start)
+    if control <= len(start) // 50:
+        return content.decode("latin-1"), True
+    return None, True

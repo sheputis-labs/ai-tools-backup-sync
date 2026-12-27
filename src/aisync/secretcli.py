@@ -85,6 +85,19 @@ def show(store: Store, secrets: SecretStore, say=print) -> int:
     return 0
 
 
+def forget(secrets: SecretStore, name: str, ask: Callable[[str], str] = input, say=print) -> int:
+    """Remove a value that is no secret, or that this machine does not need."""
+    if name not in secrets.purposes and name not in secrets.in_file:
+        say("There is no secret with this name. For the names, run: aisync secrets list")
+        return 1
+    if ask(f"Remove the stored value of {name} from this machine? [y/N] ").strip().lower() != "y":
+        return 1
+    secrets.delete(name)
+    say("The value is gone. Your configuration keeps it. For a value that is no secret, accept")
+    say("it with: aisync resolve")
+    return 0
+
+
 def fill(
     store: Store,
     secrets: SecretStore,

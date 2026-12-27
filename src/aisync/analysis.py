@@ -125,6 +125,7 @@ def analyze(
     for piece, text in result.portable if portable else ():
         found += checks.paths(piece, text)
         found += checks.machine_values(piece, text, machine.hostname)
+        found += checks.private_hosts(piece)
         found += checks.markers(piece, text, pattern, kinds)
         found += checks.scripts(piece)
         found += checks.encoding(piece)

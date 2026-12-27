@@ -14,6 +14,8 @@ from .machine import Machine
 SHORTEST = 3
 # Owners of public code that many people use. They say nothing about the user.
 PUBLIC_OWNERS = {"anthropics", "openai", "github", "microsoft", "google", "apple", "homebrew"}
+# These words are in each repository of aisync, so they cannot be markers.
+OWN_WORDS = {"localhost", "aisync", "base", "claude", "herdr", "layers", "settings", "json"}
 _REMOTE = re.compile(r"^\s*url\s*=\s*(?:\w+://)?(?:[^@/\s]+@)?([^:/\s]+)[:/]+([^/\s]+)/", re.M)
 _EMAIL = re.compile(r"^\s*email\s*=\s*\"?([^\s\"]+@[^\s\"]+)", re.M)
 _GH_USER = re.compile(r"^        ([A-Za-z0-9][\w-]*):\s*$|^    user:\s*(\S+)", re.M)
@@ -30,7 +32,7 @@ def collect_markers(machine: Machine, extra: list[str]) -> dict[str, str]:
     pairs += [(name, "organization in a git remote") for name in _owners(machine)]
     for term, kind in pairs:
         term = term.strip().lower()
-        if len(term) >= SHORTEST and term not in PUBLIC_OWNERS and term != "localhost":
+        if len(term) >= SHORTEST and term not in PUBLIC_OWNERS | OWN_WORDS:
             found.setdefault(term, kind)
     return found
 

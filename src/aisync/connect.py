@@ -10,10 +10,9 @@ from pathlib import Path
 from .github import GitHub, GitHubError, Repo, Run, accounts
 from .machine import Machine
 from .repository import Repository
-from .store import Connection, Store, StoreError, rules_kind
+from .store import SYNCED, Connection, Store, StoreError, rules_kind
 
 NAMES = {"portable": "ai-tools-config", "private": "ai-tools-config-private"}
-SYNCED = {"portable": "synced.json", "private": "synced-private.json"}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
 

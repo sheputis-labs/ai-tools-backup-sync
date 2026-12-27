@@ -319,12 +319,9 @@ def test_approval(pair):
     two.pull()
     assert two.json(".claude/settings.json")["hooks"] == hook("echo first")
 
-    # The same content again needs no question.
-    two.settings(hooks={})
-    two.push()
-    one.pull()
-    one.settings(hooks=hook("echo first"))
-    one.push()
+    # The same version again needs no question.
+    two.engine().undo()
+    assert "hooks" not in two.json(".claude/settings.json")
     two.interactive = False
     two.pull(yes=True)
     assert two.json(".claude/settings.json")["hooks"] == hook("echo first")

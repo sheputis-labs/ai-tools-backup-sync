@@ -18,13 +18,16 @@ from .keys import KeyMap
 from .machine import Machine
 from .model import Item, SyncClass
 from .private import write_private
+from .state import Address, State
 from .variables import check_name, check_value
 
 FORMAT = 1
+SYNCED = {"portable": "synced.json", "private": "synced-private.json"}
 LOCAL_CLASSES = set(SyncClass) - {SyncClass.SYNC}
 # These findings protect one machine, so another machine cannot accept them.
-LOCAL_CHECKS = {"secret", "marker", "machine-value"}
+LOCAL_CHECKS = {"secret", "marker", "machine-value", "private-host"}
 WAITS = "another machine syncs it. Decide for this machine: aisync resolve"
+NAMED = "a setting from the repository names it. Decide for this machine: aisync resolve"
 # A shared folder is only a proposal, and it can reach a command line.
 _SHARED_FOLDER = re.compile(r"~(/[\w@+ -][\w.@+ -]*)*")
 
@@ -166,6 +169,9 @@ class Store:
     markers: list[str] = field(default_factory=list)
     # Items that stay local by default, and that this machine agreed to sync.
     confirmed: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
+    # Files of this machine that sync only because a pull brought a setting that names them.
+    named: set[str] = field(default_factory=set)
+    met_again: list[Address] = field(default_factory=list)
 
     @property
     def portable(self) -> Path:
@@ -194,6 +200,7 @@ class Store:
         store.confirmed = {
             (r.get("item", ""), tuple(r.get("key", ()))) for r in local.get("confirmed", [])
         }
+        store.named = {str(name) for name in local.get("named", [])}
         return store
 
     def save(self) -> None:
@@ -204,10 +211,23 @@ class Store:
         connections = {"connection": filled}
         confirmed = [{"item": i, "key": list(k)} for i, k in sorted(self.confirmed)]
         head = {"id": self.machine_id, "markers": self.markers, "confirmed": confirmed}
+        head["named"] = sorted(self.named)
         _write(
             self.folder / "machine.toml",
             head | self.local.tables() | connections,
         )
+        self._meet_again()
+
+    def _meet_again(self) -> None:
+        """An item that syncs again has no last version. If the repository does not have it
+        now, that is no deletion of this item."""
+        for file in (self.folder / name for name in SYNCED.values() if self.met_again):
+            if file.is_file():
+                base = State.load(file.read_bytes())
+                for address in self.met_again:
+                    base.take(State(), address)
+                write_private(file, base.dump())
+        self.met_again = []
 
     @staticmethod
     def join(here: Rules, base: bytes, remote: bytes) -> Rules:
@@ -278,6 +298,11 @@ class Store:
             raise StoreError("this item holds state of the tool, so it never syncs")
         if role and role not in (*self.shared.roles, *self.local.roles, *self.opted.roles):
             raise StoreError(f"unknown role: {role}")
+        if cls is SyncClass.SYNC and item.cls is not SyncClass.SYNC:
+            self.met_again.append((item.file, item.key))
+        if item.note == NAMED and cls is SyncClass.SYNC:
+            self.named.discard(item.file)
+            return
         if item.note == WAITS:
             # The rule belongs to another machine, so this answer does not change it.
             if cls is SyncClass.SYNC:
@@ -304,6 +329,7 @@ class Store:
         return [p for p in map(Profile.load, files) if p.id != self.machine_id]
 
     def _forget(self, item: Item) -> None:
+        self.named.discard(item.file)
         self.confirmed.discard((item.file, item.key))
         for rules in (self.shared, self.local, self.opted):
             rules.choices = [c for c in rules.choices if (c.item, c.key) != (item.file, item.key)]
@@ -353,8 +379,10 @@ class Store:
                 choice = choices.get((item.file, ("extraKnownMarketplaces", market)))
             if choice and choice.cls is SyncClass.SYNC and item.cls is SyncClass.NEVER:
                 choice = None
-            if choice and (item.file, item.key) not in opted and self._waits(item, choice):
+            if choice and self._waits(item, choice):
                 item = replace(item, cls=SyncClass.ASK, note=WAITS)
+            elif not choice and item.cls is SyncClass.SYNC and item.file in self.named:
+                item = replace(item, cls=SyncClass.ASK, note=NAMED)
             elif choice and not item.locked:
                 item = replace(
                     item,
@@ -370,7 +398,7 @@ class Store:
     def _waits(self, item: Item, choice: Choice) -> bool:
         if choice.cls is not SyncClass.SYNC or item.cls is SyncClass.SYNC:
             return False
-        return (choice.item, choice.key) not in self.confirmed
+        return not {(choice.item, choice.key), (item.file, item.key)} & self.confirmed
 
 
 def _with_owner(items: list[Item]) -> list[Item]:

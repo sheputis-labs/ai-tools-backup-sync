@@ -11,10 +11,10 @@ from urllib.parse import urlsplit
 
 from . import extensions
 from .adapter import find, load_adapter, walk_file, walk_folder
-from .documents import DocumentError, load, strings
+from .documents import DocumentError, load, readable, strings
 from .machine import Machine
 from .model import Item, SyncClass
-from .visibility import address
+from .visibility import PRIVATE_NAME, address
 
 ADAPTER = load_adapter("claude")
 # Marketplaces that each machine has: the official one, the built-in one, and the skills folder.
@@ -110,9 +110,6 @@ def _mcp_servers(file: Path) -> Iterator[Item]:
             yield Item("claude", ".claude.json", SyncClass.ACCOUNT, "mcp", key, note, True)
 
 
-_PRIVATE_NAME = re.compile(
-    r"(?<![\w.-])(?:[\w-]+\.)+(?:local|internal|lan|corp|home\.arpa)(?![\w-]|\.\w)", re.I
-)
 _REMOTE_SHELL = re.compile(r"(?:^|[\s/])(?:ssh|mosh)(?:\.exe)?(?:\s|$)", re.I)
 
 
@@ -122,7 +119,7 @@ def mcp_class(server: object) -> tuple[SyncClass, str]:
     if isinstance(url, str) and not list(_addresses(url)):
         addresses.append(url)  # a variable, or no `https://`, so nobody can tell the host
     texts = [text for _, text in strings(parts)]
-    if any(is_private_host(a) for a in addresses) or any(_PRIVATE_NAME.search(t) for t in texts):
+    if any(is_private_host(a) for a in addresses) or any(PRIVATE_NAME.search(t) for t in texts):
         return SyncClass.ACCOUNT, "private host"
     started = [t for name in ("command", "args") for _, t in strings(parts.get(name))]
     if any(_REMOTE_SHELL.search(t) for t in started):
@@ -135,7 +132,7 @@ def mcp_class(server: object) -> tuple[SyncClass, str]:
 def _addresses(value: object) -> Iterator[str]:
     """Web addresses in any value. A server can get one as an argument or a variable."""
     if isinstance(value, str):
-        yield from re.findall(r"\b(?:https?|wss?)://[^\s\"'<>]+", value)
+        yield from re.findall(r"\b(?!file:)[a-z][\w+.-]*://[^\s\"'<>]+", value, re.I)
     elif isinstance(value, Mapping):
         for child in value.values():
             yield from _addresses(child)
@@ -152,8 +149,7 @@ def is_private_host(url: str) -> bool:
     try:
         return not ipaddress.ip_address(host).is_global
     except ValueError:
-        private = (".local", ".internal", ".lan", ".corp", ".home.arpa", ".localhost")
-        return "." not in host or host.endswith(private)
+        return "." not in host or host.endswith(".localhost") or bool(PRIVATE_NAME.search(host))
 
 
 def _hooks(settings: Mapping, machine: Machine) -> Iterator[Item]:
@@ -283,8 +279,8 @@ def _imports(machine: Machine, start: Path) -> list[Path]:
     while queue:
         source = queue.pop()
         try:
-            text = source.read_text(encoding="utf-8-sig")
-        except (OSError, UnicodeDecodeError):
+            text = readable(source.read_bytes())[0] or ""
+        except OSError:
             continue
         for name in _IMPORT.findall(_CODE.sub("", text)):
             file = machine.expand(name.rstrip(".,;:)"))

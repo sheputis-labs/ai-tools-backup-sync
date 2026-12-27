@@ -80,6 +80,10 @@ The system SHALL find values that are true for one machine only, such as host na
 - **WHEN** an environment variable points to `127.0.0.1`
 - **THEN** the finding proposes a value for this machine only
 
+#### Scenario: Host of one network
+- **WHEN** a hook, the status line, or another command in `settings.json` names a host such as `hooks.example.internal`
+- **THEN** the system gives a warning and proposes the class `account`
+
 ### Requirement: Valid files
 The system SHALL parse each JSON and TOML item before a write. It MUST NOT push or write a file that does not parse.
 

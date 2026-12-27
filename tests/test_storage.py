@@ -3,11 +3,13 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import zipfile
 from pathlib import Path
 
 import pytest
+from test_extensions import choose
 from test_sync import Box, history
 
 from aisync import cli, github
@@ -449,6 +451,30 @@ def test_private_mod(one, two, hub):
     )
     two.side().push(yes=True)
     assert b"secret-mod" not in history(hub.path("me/ai-tools-config"))
+
+
+def test_a_damaged_private_plugin_is_no_deletion(one, hub):
+    folder = one.home / ".claude/dev-mods/s1/secret-mod"
+    one.write(".claude/dev-mods/s1/secret-mod/.claude-plugin/plugin.json", {"name": "secret-mod"})
+    one.init("private")
+    choose(one, "claude/@plugins/secret-mod", SyncClass.ACCOUNT)
+    one.opt_in("claude/@plugins/secret-mod", "personal")
+    one.side(True).push(yes=True)
+    stored = b"secret-mod"
+    private = hub.path("me/ai-tools-config-private")
+    assert stored in listing(private)
+    (folder / ".claude-plugin/plugin.json").write_text("{", encoding="utf-8")
+    one.side(True).push(yes=True)
+    assert stored in listing(private)
+    shutil.rmtree(folder)  # Claude Code deletes old mods
+    one.side(True).push(yes=True)
+    assert stored in listing(private)
+
+
+def listing(folder: Path) -> bytes:
+    """The names of the files in the last commit."""
+    command = ["git", "-C", str(folder), "ls-tree", "-r", "--name-only", "main"]
+    return subprocess.run(command, capture_output=True, check=True).stdout
 
 
 def test_items_that_cannot_opt_in(one):

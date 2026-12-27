@@ -24,6 +24,7 @@ FOLDER = "aisync-plugins"  # in the Claude folder
 AREA = "@plugins"
 SETTINGS = "claude/settings.json"
 ENTRY = {"source": {"source": "directory", "path": f"${{aisync:claude_home}}/{FOLDER}"}}
+SYSTEM_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 LOCAL_SOURCES = {"directory", "file"}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
@@ -92,7 +93,8 @@ def damaged(machine: Machine) -> set[str]:
 def _has_files(folder: Path) -> bool:
     """An empty folder is what remains of a deleted plugin. A closed folder is not empty."""
     closed: list[OSError] = []
-    return any(files for _, _, files in folder.walk(on_error=closed.append)) or bool(closed)
+    walked = folder.walk(on_error=closed.append)
+    return any(set(files) - SYSTEM_FILES for _, _, files in walked) or bool(closed)
 
 
 def _children(folder: Path) -> list[Path]:
@@ -244,6 +246,12 @@ def installed_folder(machine: Machine, plugin: str) -> Path | None:
         if isinstance(entry, Mapping) and entry.get("scope") == "user":
             return Path(str(entry.get("installPath", "")))
     return None
+
+
+def can_guard(folder: Path) -> bool:
+    """True if the plugin has hooks. A hook can stop an agent."""
+    hooks = folder / "hooks"
+    return hooks.is_dir() or "hooks" in read_json(folder / ".claude-plugin/plugin.json")
 
 
 def plugin_commands(folder: Path) -> list[str]:

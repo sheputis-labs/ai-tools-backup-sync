@@ -135,11 +135,11 @@ If an item stays unchanged after a pull, the last synced version of this item st
 
 ### 10. Approval for executable content
 
-A pull compares each executable item with the last approved hash on this machine. Executable items are hooks, the status line, MCP server commands, `apiKeyHelper` and similar commands, plugin sources, Herdr mods, Herdr custom commands, and scripts in skills. Changes to permission rules and to auto mode rules count too, because they widen what the agent can do. A new or changed item needs approval, with the complete difference shown. `--yes` does not cover it.
+A pull compares each executable item with the last approved hash on this machine. It keeps one hash for each item. With a list of old hashes, somebody can bring back an older version that has a known problem. Executable items are hooks, the status line, MCP server commands, `apiKeyHelper` and similar commands, plugin sources, Herdr mods, Herdr custom commands, and scripts in skills. Changes to permission rules and to auto mode rules count too, because they widen what the agent can do. A new or changed item needs approval, with the complete difference shown. `--yes` does not cover it.
 
 The question shows the live text, so a variable cannot hide a part of a command. A value of a variable cannot hold a character that a shell reads as a command. A shared value counts only if it is a folder below the home folder.
 
-A change that takes a limit away needs approval each time, with no stored hash. This covers the removal of a `deny` or `ask` rule, another permission mode, each change of the sandbox, and the removal of a hook or of a script that a setting names. An approval of the same content from an earlier time does not count. It also covers a plugin that is turned on again.
+A change that takes a limit away needs approval each time, with no stored hash. This covers the removal of a `deny` or `ask` rule, another permission mode, each change of the sandbox, and the removal of a hook or of a script that a setting names. An approval of the same content from an earlier time does not count. It also covers a plugin that is turned on again, the removal of a self-made plugin, and an installed plugin with hooks that is turned off. A hook in a plugin can be a check too.
 
 ### 11. Two repositories, one of them optional
 
@@ -236,10 +236,10 @@ Styling means Claude Code themes, output styles, and status line, plus Herdr the
 
 Somebody who can write to the repository, or an error on another machine, must not widen what this machine sends or runs. So the tool reads the shared rules with these limits:
 
-- A shared rule can hold an item back, but it cannot make an item sync that is local or unknown by default. The user confirms this one time on each machine. The confirmation is in the local state. A pull confirms an unknown item by itself if the user accepted its content in the plan.
+- A shared rule can hold an item back, but it cannot make an item sync that is local or unknown by default. The user confirms this one time on each machine. The confirmation is in the local state. A pull confirms an unknown item by itself if the user accepted its content in the plan. The rules of the private repository have the same limit.
 - A shared rule cannot accept a secret, a marker, or a machine value. A hash of a short secret is also easy to guess, so it does not go to the repository.
 - A shared rule never names an item that stays local, or a marker.
-- A setting from another machine can name any file. So a file outside the tool folder never syncs before the user picks a class for it on this machine.
+- A setting from another machine can name any file. So a file outside the tool folder never syncs before the user picks a class for it on this machine. A file in the tool folder that is unknown, and that only a pulled setting names, waits for the same answer.
 - A pull never deletes a file outside the tool folder. It never replaces something that the comparison did not see.
 
 The last check of a push reads the final files, their names, and the rules. It searches them for stored secrets and markers, so an error in an earlier step does not reach the repository.
@@ -262,7 +262,7 @@ aisync push | pull          sync one way, with a plan before each write
 aisync diff [item]          show differences in portable form
 aisync undo                 bring back the files of the last pull or restore
 aisync export | restore     write or read an archive file
-aisync secrets list | fill | backup | change-password
+aisync secrets list | fill | backup | change-password | forget NAME
 aisync doctor               check the programs that aisync needs
 ```
 

@@ -21,9 +21,9 @@ from .analysis import Report, analyze, arriving, tool_versions
 from .archive import VAULT, Archive, decrypt, is_encrypted, unpack
 from .checks import BUNDLED_FONTS, front_matter, older, programs_of, server_id
 from .claude import HERDR_INSTALL
-from .connect import SYNCED, check_repository
-from .content import Piece, readable
-from .documents import parse
+from .connect import check_repository
+from .content import Piece
+from .documents import parse, readable
 from .findings import Finding, Severity
 from .fonts import named_fonts
 from .github import GitHub
@@ -61,7 +61,7 @@ from .secretstore import SecretStore
 from .sides import FULL, IN_PRIVATE, Side, units
 from .snapshots import Snapshot, list_snapshots, top_values
 from .state import MISSING, Address, Blob, State, covers, equal, is_data
-from .store import WAITS, Decision, Profile, Store, rules_kind
+from .store import SYNCED, WAITS, Decision, Profile, Store, rules_kind
 from .variables import VariableError
 
 MOST_DELETIONS = 5
@@ -124,8 +124,8 @@ class Engine:
     def __post_init__(self) -> None:
         # Names and content of a repository must not control the terminal.
         say, ask = self.say, self.ask
-        self.say = lambda text: say(_clean(text))
-        self.ask = lambda text: ask(_clean(text))
+        self.say = lambda text: say(clean(text))
+        self.ask = lambda text: ask(clean(text))
         self.stopped: dict[Address, str] = {}  # items that a problem held back
         self.kind = "private" if self.private else "portable"
         self.folder = self.store.private if self.private else self.store.portable
@@ -243,7 +243,7 @@ class Engine:
         self._still_here(local, base)
         for area in local.held:
             local.state.take(base, area)
-        if not self.private and "claude" not in local.missing:
+        if "claude" not in local.missing and not side.full:
             self._self_made(local, base, keep)
         merged = merge3(base, local.state, remote.state, keep=keep)
         sides = {"local": local.state, "remote": remote.state}
@@ -276,22 +276,31 @@ class Engine:
     def _self_made(self, local: Local, base: State, keep: str) -> None:
         """Claude Code deletes old mods. That is not a decision of the user, so the copy in
         the repository stays, and a pull brings it back as a plugin of this machine."""
+
+        def places(name: str) -> tuple[Address, ...]:
+            # The entries in settings.json belong to the portable repository.
+            unit, switch = extensions.unit(name), extensions.switch(name)
+            return (unit,) if self.private else (unit, switch)
+
         damaged = extensions.damaged(self.machine) - extensions.names_in(local.state)
         for name in damaged & extensions.names_in(base):
-            for address in (extensions.unit(name), extensions.switch(name)):
+            for address in places(name):
                 local.held[address] = "has a plugin.json that aisync cannot read"
                 local.stopped.add(address)
                 local.state.take(base, address)
         known = extensions.names_in(local.state) | extensions.listed(self.machine) | damaged
         for name in sorted(extensions.names_in(base) - known):
-            for address in (extensions.unit(name), extensions.switch(name)):
+            if local.reason(extensions.unit(name)):
+                continue
+            for address in places(name):
                 if keep == "local":
                     base.take(State(), address)
                     base.take(State(), extensions.MARKET_ADDRESS)
                 else:
                     local.held[address] = "is no longer on this machine. A pull brings it back"
                     local.state.take(base, address)
-        extensions.declare(local.state, self.machine)
+        if not self.private:
+            extensions.declare(local.state, self.machine)
 
     def _plan(self, title: str, before: State, after: State, units: Iterable[Address]) -> None:
         units = list(units)
@@ -447,6 +456,9 @@ class Engine:
             waiting = [i for i in view.report.undecided if i.note == WAITS]
             if waiting:
                 self.say(f"{len(waiting)} items sync on another machine, but not on this one.")
+            for file in sorted(self.store.named):
+                self.say(f"  {file} stays here. A setting from the repository names it.")
+            if waiting or self.store.named:
                 self.say("To decide, run: aisync resolve")
             if first and not self.private:
                 self._first_steps()
@@ -455,14 +467,11 @@ class Engine:
     def _confirm_written(self, result: Result) -> None:
         """The user accepted these items in the plan, so there is no second question. An item
         that belongs to an account by default still waits."""
-        for choice in self.store.shared.choices:
+        for choice in (*self.store.shared.choices, *self.store.opted.choices):
             area = (choice.item, choice.key)
             hit = any(covers(area, u) or covers(u, area) for u in result.written)
-            if (
-                hit
-                and choice.cls is SyncClass.SYNC
-                and default_class(area) is not SyncClass.ACCOUNT
-            ):
+            agreed = self.private or default_class(area) is not SyncClass.ACCOUNT
+            if hit and choice.cls is SyncClass.SYNC and agreed:
                 self.store.confirmed.add(area)
 
     def _first_steps(self) -> None:
@@ -525,8 +534,26 @@ class Engine:
             if reason:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
+        before = self._sent_files()
         self._write(view, writer, base, wanted, result)
+        for unit in units(result.written):
+            self._remember(target, unit, view.values)
+        self._hold_named(writer, before, result)
         return result, base
+
+    def _sent_files(self) -> set[str]:
+        groups = collect(self.machine).values()
+        items = (i for group in groups for i in self.store.apply(group or []))
+        return {i.file for i in items if i.cls is SyncClass.SYNC and not i.key}
+
+    def _hold_named(self, writer: Writer, before: set[str], result: Result) -> None:
+        """A setting that arrives can name a file that was only on this machine. That is no
+        decision of the user to send the file."""
+        written = {file for file, _ in result.written}
+        for file in self._sent_files() - before:
+            came = any(covers((file, ()), (f, ())) for f in written)
+            if not came and not (file in writer.target.names() and not writer.in_the_way(file)):
+                self.store.named.add(file)
 
     def _join_vault(self) -> bytes | None:
         """The vault after a pull. Two changed vaults merge by name, with both passwords."""
@@ -688,7 +715,7 @@ class Engine:
                     self.store.set_variable(name, folder.strip())
                     Values.of(self.machine, self.store, {})
                 except VariableError as error:
-                    self.store.local.variables.pop(name)
+                    self.store.local.variables.pop(name, None)
                     self.say(f"  {error}")
 
     def _get_secrets(self, view: View, target: State, wanted: list[Address]) -> None:
@@ -727,11 +754,12 @@ class Engine:
     def _refused(self, view: View, target: State, unit: Address) -> str:
         """Ask before code reaches this machine. `--yes` does not count here."""
         weaker = takes_guard_away(view.local.state, target, unit)
+        weaker = weaker or self._stops_hooks(view.local.state, target, unit)
         if not weaker and not unit_needs_approval(target, unit):
             return ""
         approved = self._json(self.approved_file)
         mark = digest(rendered(target, unit, view.values).encode())
-        if not weaker and mark in approved.get(label(unit), []):
+        if not weaker and approved.get(label(unit)) == mark:
             return ""
         if not self.interactive:
             text = "removes a limit" if weaker else "can run code"
@@ -753,10 +781,33 @@ class Engine:
         self._approve(label(unit), mark)
         return ""
 
+    def _stops_hooks(self, old: State, new: State, unit: Address) -> bool:
+        """True if the change turns off an installed plugin that has hooks."""
+        file, key = unit
+        if file != extensions.SETTINGS or key[:1] != ("enabledPlugins",) or len(key) != 2:
+            return False
+        if extensions.switched(unit) or old.get(unit) is not True or new.get(unit) is True:
+            return False
+        name, _, market = key[1].rpartition("@")
+        folder = extensions.installed_folder(self.machine, key[1])
+        if market == "skills-dir":
+            folder = extensions.claude_folder(self.machine) / "skills" / name
+        return folder is not None and extensions.can_guard(folder)
+
     def _approve(self, name: str, mark: str) -> None:
+        """Only the last version has an approval, so nobody can bring an older one back."""
         approved = self._json(self.approved_file)
-        approved[name] = [*(m for m in approved.get(name, []) if m != mark), mark][-20:]
+        if approved.get(name, "") == mark:
+            return
+        approved[name] = mark
+        approved = {n: m for n, m in approved.items() if m}
         write_private(self.approved_file, json.dumps(approved, indent=1).encode())
+
+    def _remember(self, state: State, unit: Address, values: Values) -> None:
+        """This version is on this machine now, so it needs no approval again."""
+        needed = unit_needs_approval(state, unit)
+        mark = digest(rendered(state, unit, values).encode()) if needed else ""
+        self._approve(label(unit), mark)
 
     def _resolve(self, conflict: Conflict, view, result, target, base, wanted) -> None:
         if conflict.folder:
@@ -787,6 +838,9 @@ class Engine:
         if answer in ("ll", "rr"):
             answer = self._same_answer = answer[0]
         value = conflict.remote if answer == "r" else None
+        if value is MISSING and address[0].split("/")[1] == "~":
+            self.say("  The file is outside the folder of the tool, so it stays here.")
+            answer = "l"
         if answer == "e":
             value = self._edit(conflict)
         if answer == "s" or (answer == "e" and value is None):
@@ -864,11 +918,20 @@ class Engine:
         snapshot = Snapshot.begin(self.snapshots, files_before)
         copies = self._json(self.copies_file)
         # A setting can name a script, so files come first. Deletions come last.
-        order = sorted(files, key=lambda f: (target.get((f, ())) is MISSING, is_data(f), f))
+        # A new name can be the same file in another case, so that old name goes before it.
+        renamed = {writer.renamed(f) for f in files}
+
+        def place(file: str) -> tuple:
+            return file not in renamed, target.get((file, ())) is MISSING, is_data(file), file
+
+        order = sorted(files, key=place)
         for file in order:
             addresses = list(view_addresses(view.merged, file, files[file]))
             try:
-                execute(writer.plan(file, addresses or files[file]), snapshot, copies)
+                write = writer.plan(file, addresses or files[file])
+                execute(write, snapshot, copies)
+                if file in renamed:
+                    _drop_empty(write.path.parent, len(file.split("/")) - 2)
                 result.written += files[file]
             except WriteError as error:
                 for address in files[file]:
@@ -984,6 +1047,8 @@ class Engine:
             warnings = view.report.of(Severity.WARN)
             if self.interactive and warnings:
                 self.say(f"{len(warnings)} warnings. Details: aisync check")
+                for finding in (f for f in warnings if f.check == "encoding"):
+                    self.say(f"  {finding.place}: {finding.message}")
             old_copies = [] if self.private else self._old_copies(view, dry_run)
             changed += [a for a in old_copies if a not in changed]
             extras = self._extras()
@@ -1006,7 +1071,8 @@ class Engine:
 
     def _account_areas(self, view: View) -> list[Address]:
         """Items that belong to an account now. An earlier push can have sent them."""
-        areas = [a for a, reason in view.local.held.items() if reason == ACCOUNT]
+        held = (a for a, reason in view.local.held.items() if reason == ACCOUNT)
+        areas = [place for a in held for place in self._with_switch(a)]
         return [*areas, *((c.item, c.key) for c in self.store.opted.choices)]
 
     def _old_copies(self, view: View, dry_run: bool) -> list[Address]:
@@ -1021,12 +1087,20 @@ class Engine:
                 continue
             self.say("    Your other machines delete the item too. The git history keeps it.")
             if self._agrees("    Delete the copy in the repository?"):
-                view.merged.state.take(State(), area)
-                found.append(area)
+                found += self._with_switch(area)
+                for place in self._with_switch(area):
+                    view.merged.state.take(State(), place)
             else:
                 self.store.accept(decision, shared=False)
                 self.store.save()
         return found
+
+    @staticmethod
+    def _with_switch(area: Address) -> list[Address]:
+        """The entry in settings.json holds the name of the plugin too."""
+        parts = area[0].split("/")
+        plugin = len(parts) == 3 and parts[1] == extensions.AREA
+        return [area, extensions.switch(parts[2])] if plugin else [area]
 
     def _committed(self) -> Tree:
         return (
@@ -1077,31 +1151,39 @@ class Engine:
             base.take(view.base, address)
         for area in view.local.held:
             base.take(view.base, area)
+        for area in purged:
+            base.take(State(), area)  # the item of this machine stays, also if it syncs again
         write_private(self.synced_file, base.dump())
         for unit in changed:
-            if unit_needs_approval(view.local.state, unit):
-                mark = digest(rendered(view.local.state, unit, view.values).encode())
-                self._approve(label(unit), mark)
+            self._remember(view.local.state, unit, view.values)
 
     def _last_check(self, old: Tree, new: Tree, view: View) -> None:
         """No stored secret and no marker is in a name or a file that leaves the machine.
 
         The analysis reads the items. This reads the final files, which also hold the rules.
         """
-        stored = view.values.secrets.values()
-        secrets = [v.encode() for v in stored if len(v) >= SHORTEST_ANYWHERE]
+        stored = view.values.secrets.items()
+        # A plain word, for example `postgres`, is also the name of other things.
+        secrets = {n: v.encode() for n, v in stored if len(v) >= SHORTEST_ANYWHERE}
+        secrets = {n: v for n, v in secrets.items() if not (len(v) < 16 and v.isalpha())}
         accepted = self._accepted_terms(view.report)
+        # The user agreed to these names. Two files list names of other files.
+        in_names = {t for terms in accepted.values() for t in terms}
+        lists = (RULES, "files.json", extensions.SETTINGS)
         for name, content in new.items():
             if old.get(name) == content:
                 continue
-            if any(s in content or s in name.encode() for s in secrets):
-                raise SyncError(f"{name} would hold a secret, so nothing left this machine")
+            if hit := [n for n, s in secrets.items() if s in content or s in name.encode()]:
+                raise SyncError(
+                    f"{name} would hold the secret {hit[0]}, so nothing left this machine. If it "
+                    f"is no secret, run: aisync secrets forget {hit[0]}"
+                )
             if self.private or view.side.private:
                 continue
             before = self._terms(view.report, old.get(name, b""), name if name in old else "")
             allowed = {t for file, terms in accepted.items() if file in name for t in terms}
-            if name == RULES:
-                allowed = set().union(*accepted.values())
+            if name.endswith(lists):
+                allowed = in_names
             found = self._terms(view.report, content, name) - before - allowed
             if found:
                 kind = view.report.kinds[min(found)]
@@ -1254,14 +1336,23 @@ def view_addresses(merged: Merged, file: str, wanted: Iterable[Address]) -> Iter
 
 
 def _files(state: State, unit: Address) -> list[str]:
-    return [] if unit[1] else [file for file, _ in state.under(unit) if file in state.files]
+    return [file for file, _ in state.under(unit)]
 
 
 def _words(name: str) -> str:
     return re.sub(r"[_\W]+", " ", name)
 
 
-def _clean(text: str) -> str:
+def _drop_empty(folder: Path, most: int) -> None:
+    """The folder of an old name must go, or the new name gets its form."""
+    for parent in (folder, *folder.parents)[:most]:
+        try:
+            parent.rmdir()
+        except OSError:
+            return
+
+
+def clean(text: str) -> str:
     return "\n".join(_printable(line) for line in text.split("\n"))
 
 

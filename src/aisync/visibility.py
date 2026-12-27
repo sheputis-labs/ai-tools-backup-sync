@@ -17,6 +17,13 @@ from typing import Any
 
 from .private import write_private
 
+# Hosts that only one network knows. `host.docker.internal` is the same on each machine.
+PRIVATE_NAME = re.compile(
+    r"(?<![\w.-])(?!host\.docker\.)(?:[\w-]+\.)+"
+    r"(?:local|localdomain|internal|intra|intranet|lan|corp|home\.arpa)(?![\w-]|\.\w)",
+    re.I,
+)
+
 # A server in a company network can answer without a sign-in too, so only these hosts count.
 HOSTS = {"github.com", "gitlab.com", "bitbucket.org", "codeberg.org"}
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")

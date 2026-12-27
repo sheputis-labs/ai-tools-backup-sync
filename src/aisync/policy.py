@@ -81,6 +81,10 @@ _CLOSED = re.compile(
     r"|library/(?!sounds$|mobile documents$)[^/]+|documents/powershell"
     r"|documents/windowspowershell"
 )
+_CREDENTIALS = re.compile(
+    r"\.credentials\.json|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.env(\..*)?"
+    r"|credentials(\.\w+)?|id_(rsa|dsa|ecdsa|ed25519)\w*|.*\.(pem|key|p12|pfx|kdbx)"
+)
 _SHORT = re.compile(r"~\d+(\.[^/]*)?$")  # `CREDEN~1.JSO` is a second name on Windows
 
 
@@ -91,7 +95,9 @@ def folded(path: str) -> str:
 
 def _closed(path: str) -> bool:
     parts = folded(path).split("/")
-    return any(_CLOSED.fullmatch("/".join(parts[:end])) for end in range(1, len(parts) + 1))
+    return bool(_CREDENTIALS.fullmatch(parts[-1])) or any(
+        _CLOSED.fullmatch("/".join(parts[:end])) for end in range(1, len(parts) + 1)
+    )
 
 
 def _rule(address: Address) -> Rule | None:
@@ -195,10 +201,16 @@ def _mode(value: Any) -> Any:
 
 
 def takes_guard_away(old: State, new: State, unit: Address) -> bool:
-    """True if the change removes a limit for the agent, or turns a plugin on again."""
+    """True if the change removes a limit for the agent, or turns a plugin on again.
+
+    A self-made plugin can hold a check, so its removal counts too.
+    """
     file, key = unit
-    if extensions.switched(unit):
-        return old.get(unit) is False and new.get(unit) is True
+    if name := extensions.switched(unit):
+        before, after = old.get(unit), new.get(unit)
+        if before is True and after is not True:
+            return name in extensions.names_in(new)  # without its files, the plugin itself asks
+        return before is False and after is True
     if key:
         if file != "claude/settings.json" or key[0] not in _GUARDS:
             return False
@@ -209,5 +221,7 @@ def takes_guard_away(old: State, new: State, unit: Address) -> bool:
         return key[0] == "sandbox" or _lost(before, after) or _mode(before) != _mode(after)
     gone = {f for f, _ in old.under(unit)} - {f for f, _ in new.under(unit)}
     folder = file.split("/")[1]
+    if folder == extensions.AREA and gone and not any(True for _ in new.under(unit)):
+        return True
     scripts = folder not in ("skills", "agents", "commands", "workflows", extensions.AREA, "mods")
     return scripts and any(needs_approval((f, ()), old.get((f, ()))) for f in gone)

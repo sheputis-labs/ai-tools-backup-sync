@@ -15,6 +15,10 @@ The system SHALL give the class `account` to items that belong to an account, an
 - **WHEN** the system cannot tell if a marketplace is public
 - **THEN** the system treats it as private
 
+#### Scenario: Import that arrives
+- **WHEN** a pull brings a `CLAUDE.md` that imports a file which exists only on this machine
+- **THEN** the file stays here until the user decides that it syncs
+
 ### Requirement: Visible local-only items
 Status SHALL list the account items and machine values that have no backup.
 

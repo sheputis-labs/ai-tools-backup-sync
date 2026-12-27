@@ -1,13 +1,11 @@
 """Read the live content of items as small pieces of text for the analysis."""
 
-import codecs
 from collections.abc import Iterator, Mapping
-from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .documents import DocumentError, get_path, load, strings
+from .documents import DocumentError, get_path, load, readable, strings
 from .fonts import SUFFIXES
 from .herdr import GENERATED
 from .inventory import locate
@@ -130,27 +128,6 @@ def pieces(machine: Machine, item: Item) -> Iterator[Piece]:
             yield Piece(item, "", name, raw=True, binary=True)
         else:
             yield Piece(item, text.replace("\r\n", "\n"), name, crlf="\r\n" in text, raw=raw)
-
-
-def readable(content: bytes) -> tuple[str | None, bool]:
-    """The text of a file, and True if it is not UTF-8. None for an image and similar files."""
-    with suppress(UnicodeDecodeError):
-        text = content.decode("utf-8-sig")
-        if "\0" not in text:
-            return text, False
-    if content.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
-        return content.decode("utf-32", "replace"), True
-    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return content.decode("utf-16", "replace"), True
-    half = max(len(content) // 2, 1)
-    for name, zeros in (("utf-16-le", content[1::2]), ("utf-16-be", content[::2])):
-        if zeros.count(0) > half * 0.6:
-            return content.decode(name, "replace"), True
-    start = content[:4096]
-    control = sum(b < 9 or (13 < b < 32 and b != 27) for b in start)
-    if control <= len(start) // 50:
-        return content.decode("latin-1"), True
-    return None, True
 
 
 def names_of(machine: Machine, item: Item) -> Iterator[tuple[str, str]]:

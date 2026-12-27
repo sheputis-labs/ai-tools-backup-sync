@@ -18,7 +18,7 @@ from .github import GitHubError
 from .inventory import TOOLS, collect
 from .layers import LayerError
 from .machine import Machine
-from .markers import SHORTEST
+from .markers import OWN_WORDS, SHORTEST
 from .model import Item, SyncClass
 from .private import write_private
 from .repository import Repository, RepositoryError
@@ -28,7 +28,7 @@ from .secretstore import SecretStore, SecretStoreError, system_keychain
 from .snapshots import SnapshotError
 from .state import StateError
 from .store import Store, StoreError, state_folder
-from .sync import Engine, SyncError
+from .sync import Engine, SyncError, clean
 from .variables import VariableError
 from .vault import VaultError
 from .visibility import PublicList, address
@@ -115,7 +115,9 @@ def _parser() -> argparse.ArgumentParser:
     classify.add_argument("cls", metavar="class", choices=[c.value for c in SyncClass])
     add("marker", run_marker, "add a term that must not leave this machine")
     secrets = add("secrets", run_secrets, "manage secret values and the vault")
-    secrets.add_argument("action", choices=("list", "fill", "backup", "change-password"))
+    actions = ("list", "fill", "backup", "change-password", "forget")
+    secrets.add_argument("action", choices=actions)
+    secrets.add_argument("name", nargs="?", default="", help="the secret to forget")
     add("doctor", doctor, "check the programs that aisync needs")
     return parser
 
@@ -309,7 +311,7 @@ def show_inventory(args: argparse.Namespace) -> int:
             if group:
                 print(f"  {cls} ({len(group)})")
             for item in group:
-                print(f"    {_label(item)}")
+                print(clean(f"    {_label(item)}"))
         print()
     return 0
 
@@ -348,7 +350,7 @@ def _print_report(report: Report) -> None:
             print(f"{severity} ({len(group)})")
         for finding in group:
             systems = f" [{', '.join(finding.targets)}]" if finding.targets else ""
-            print(f"  {finding.place}\n    {finding.message}{systems}")
+            print(clean(f"  {finding.place}\n    {finding.message}{systems}"))
     print(
         f"{report.checked} items checked, {len(report.findings)} findings, "
         f"{len(report.accepted)} accepted, {len(report.undecided)} undecided, "
@@ -385,6 +387,9 @@ def run_secrets(args: argparse.Namespace) -> int:
     if args.action == "list":
         return secretcli.show(store, secrets)
     secretcli.require_terminal()
+    if args.action == "forget":
+        with _engine().lock():
+            return secretcli.forget(secrets, args.name)
     if args.action == "fill":
         return 1 if secretcli.fill(store, secrets) else 0
     if args.action == "change-password":
@@ -413,6 +418,8 @@ def run_marker(_: argparse.Namespace) -> int:
     term = input("Term, for example a client name: ").strip()
     if len(term) < SHORTEST:
         raise StoreError(f"a term needs at least {SHORTEST} characters")
+    if term.lower() in OWN_WORDS:
+        raise StoreError("each repository of aisync holds this word, so it cannot be a term")
     with _engine().lock():
         store = Store.open(_machine())
         if term.lower() not in (m.lower() for m in store.markers):

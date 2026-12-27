@@ -43,18 +43,20 @@ This applies to all three tools.
 
 - A push and a pull show a plan first. `--dry-run` stops after the plan.
 - Changes on two machines join by key, by line, or by list entry. If both machines changed the same place, the pull asks you. Your file never gets conflict marks.
-- Content that can run code needs your approval in a terminal, and `--yes` does not count. Examples are hooks, the status line, MCP servers, skills, mods, permission rules, and environment values. The question shows the complete change, with the real folders in place of the variables.
-- A change that removes a limit needs your approval too, each time. Examples are the removal of a `deny` rule or a hook, another permission mode, a change of the sandbox, and a plugin that is turned on again.
+- Content that can run code needs your approval in a terminal, and `--yes` does not count. Examples are hooks, the status line, MCP servers, skills, mods, permission rules, and environment values. The question shows the complete change, with the real folders in place of the variables. The approval counts for the last version only, so an older version needs a new one.
+- A change that removes a limit needs your approval too, each time. Examples are the removal of a `deny` rule or a hook, another permission mode, a change of the sandbox, a self-made plugin that goes away, a plugin with hooks that is turned off, and a plugin that is turned on again.
 - A push checks all items before it sends them. If an item has a problem, the push leaves it out, continues with the others, and ends with an exit code that is not zero. Without a terminal, an open warning also stops its item. A warning about an older tool on another machine does not.
 - A pull names problems of the new content on this machine: folders and programs that do not exist here, commands of another system, and keys that this system does not get.
 - Before each write, the tool keeps a copy of the old file. `aisync undo` brings back the files of the last pull. The tool keeps 20 snapshots.
 - A snapshot holds the live files, so it can hold secrets. Only your user can read it.
 - An item without a class, or with a local class, stays as it is on both sides.
 - A deletion spreads to your other machines. If a push deletes more than 5 items, the tool asks again. If the folder of a tool is missing, the tool deletes nothing.
-- A file that aisync cannot read is not a deleted file. Examples are a closed folder, a configuration file with a syntax error, and a plugin with a damaged `plugin.json`.
+- A file that aisync cannot read is not a deleted file. Examples are a closed folder, a configuration file with a syntax error, and a plugin with a damaged `plugin.json`. This is also true for the files that such a file names.
+- If a pull brings a setting or an import that names a file of this machine, the file stays here. It syncs after you decide so with `aisync resolve`.
+- If you delete the old copy of an item in the repository, the item on this machine stays, also if you sync it again later.
 - A pull never deletes a file outside the folder of a tool, and never the source folder of a plugin that you develop.
-- If a file is at the place of a new item, and the tool did not compare it, the pull leaves both as they are. This includes names that differ only in case.
-- A repository or an archive cannot write to places that hold credentials or that start programs, for example `~/.ssh`, `~/.zshrc`, or `~/Library/LaunchAgents`. A script in `~/bin` or `~/.local/bin` can arrive after your approval, because a status line can live there.
+- If a file is at the place of a new item, and the tool did not compare it, the pull leaves both as they are. This includes names that differ only in case. If another machine changed only the case of a name, the pull changes it here too.
+- A repository or an archive cannot write to places that hold credentials or that start programs, for example `~/.ssh`, `~/.zshrc`, or `~/Library/LaunchAgents`. A name such as `.credentials.json` or `id_ed25519` is closed in each folder. A script in `~/bin` or `~/.local/bin` can arrive after your approval, because a status line can live there.
 - Images and sounds sync without a secret scan. Any other binary file gives a warning, because the tool cannot search it. Text that is not UTF-8 is searched, but its paths and secrets cannot change for another machine.
 - The markers also count in names of files, servers, and variables. If you accept a marker, only that line or name is accepted.
 - Before anything leaves the machine, a last check searches the final files and their names for stored secrets and markers.
@@ -119,6 +121,7 @@ This applies to all three tools.
 - No detection is complete. Read the plan of the first push.
 - A secret in plain text, for example in `CLAUDE.md`, stops the push until you decide.
 - A pull and a restore take missing values from the vault first, and then ask for the others with hidden input. You can skip a value. The items that need it then stay as they are.
+- `aisync secrets forget NAME` removes a stored value from this machine, for example a value that is no secret.
 - `aisync secrets fill` asks for the values that are still missing, also after a restore from an archive.
 - `aisync secrets backup` writes an encrypted vault for your private repository. Your Master Password opens it, and nobody can recover that password. The public `age` program opens the vault too.
 - Sign-in credentials never go to the repository or the vault.
