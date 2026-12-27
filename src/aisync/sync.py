@@ -45,6 +45,7 @@ from .live import (
     digest,
     execute,
     fingerprint_of,
+    keep_names,
     links_from_copies,
     rendered,
     replace_file,
@@ -275,6 +276,7 @@ class Engine:
             known_flags=remote.state,
             side=side,
         )
+        keep_names(local.state, base, known)
         links_from_copies(self.machine, local, self._json(self.copies_file), base)
         for tool in local.missing:
             if keep == "local":  # a pull brings everything back
