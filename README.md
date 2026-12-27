@@ -31,3 +31,7 @@ uv run ruff format --check
 ```
 
 Tests use fake home folders with invented data. Do not add real configuration to this repository, because it is public.
+
+## License
+
+[MIT](LICENSE)

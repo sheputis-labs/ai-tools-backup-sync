@@ -6,7 +6,7 @@
 - [x] 1.4 Add a gitleaks scan in CI, and a rule that fixtures use invented data only
 - [x] 1.5 Test the install with uv from the public repository on a machine with no GitHub sign-in
 - [x] 1.6 Add `aisync doctor` with checks for `git`, `gh`, `gitleaks`, and the keychain
-- [ ] 1.7 Add a license after the owner picks one
+- [x] 1.7 Add a license after the owner picks one
 
 ## 2. Inventory
 
