@@ -207,9 +207,9 @@ def backup(
     if new == vault:
         say("The vault is current.")
         return True
-    if fresh:
-        write_private(store.folder / NEW_VAULT, b"")
     vaults.save(file, new, password)
+    if fresh and "private" in store.connections:
+        write_private(store.folder / NEW_VAULT, b"")
     say(f"The vault holds {len(new)} secrets: {file}")
     if "private" not in store.connections:
         say("It is only on this machine. For a backup, run: aisync init --private")

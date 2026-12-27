@@ -4,6 +4,7 @@ import json
 import os
 import random
 import subprocess
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 
@@ -643,6 +644,34 @@ A, B, C = run("a"), run("b"), run("c")
             {"command": "npx", "args": ["y", "z"]},
             {"command": "npx", "args": ["y", "z"]},
         ),
+        # One program with other arguments is another hook.
+        (
+            None,
+            [group(run("node", args=["ai.js"]))],
+            [group(run("node", args=["ai.js"]), run("node", args=["mine.js"]))],
+            [group(run("node", args=["mine.js"]))],
+        ),
+        (
+            [group(run("node", args=["own.js"]))],
+            [group(run("node", args=["own.js"])), group(run("node", args=["ai.js"]))],
+            [group(run("node", args=["own.js"])), group(run("node", args=["ai.js"])), group(C)],
+            [group(run("node", args=["own.js"])), group(C)],
+        ),
+        # aisync removed the complete list.
+        ([group(B)], None, [group(C)], [group(C, B)]),
+        # A table with a list that has the name `command`.
+        (
+            None,
+            {"next": "a", "command": [{"key": "g", "command": "x"}]},
+            {"next": "a", "tab": "n", "command": [{"key": "g", "command": "x"}]},
+            {"tab": "n"},
+        ),
+        (
+            None,
+            {"next": "a", "command": [{"key": "g", "command": "x"}]},
+            {"next": "a", "command": [{"key": k, "command": "x"} for k in ("g", "h")]},
+            {"command": [{"key": "h", "command": "x"}]},
+        ),
         # Key bindings.
         (
             None,
@@ -668,8 +697,13 @@ def test_take_the_values_of_aisync_out(first, ours, now, expected):
 def names_of(settings: dict) -> set[str]:
     """Each hook and each binding, as one name."""
     groups = [g for event in settings.get("hooks", {}).values() for g in event]
-    hooks = {h["command"] for g in groups for h in g["hooks"]}
+    hooks = {h.get("args", [h["command"]])[0] for g in groups for h in g["hooks"]}
     return hooks | {k for b in settings.get("bindings", []) for k in b["bindings"]}
+
+
+def start(draw: random.Random, name: str) -> dict:
+    """Many hooks can start the same program."""
+    return run(name) if draw.random() < 0.5 else run("node", args=[name])
 
 
 def edited(draw: random.Random, settings: dict, number: int) -> dict:
@@ -678,9 +712,9 @@ def edited(draw: random.Random, settings: dict, number: int) -> dict:
     groups = now.setdefault("hooks", {}).setdefault("Stop", [])
     blocks = now.setdefault("bindings", [])
     if groups and draw.random() < 0.6:
-        draw.choice(groups)["hooks"].append(run(f"user-{number}"))
+        draw.choice(groups)["hooks"].append(start(draw, f"user-{number}"))
     else:
-        groups.append(group(run(f"user-{number}"), matcher=draw.choice(["Bash", "Edit"])))
+        groups.append(group(start(draw, f"user-{number}"), matcher=draw.choice(["Bash", "Edit"])))
     if groups and draw.random() < 0.3:
         draw.choice(groups)["hooks"][0]["timeout"] = number
     if len(groups) > 1 and draw.random() < 0.3:
@@ -700,7 +734,9 @@ def written(draw: random.Random, settings: dict, number: int) -> dict:
         now.setdefault("bindings", []),
     )
     for each in groups:
-        each["hooks"] = [h for h in each["hooks"] if not h["command"].startswith("ours")]
+        each["hooks"] = [
+            h for h in each["hooks"] if not h.get("args", [h["command"]])[0].startswith("ours")
+        ]
     groups[:] = [g for g in groups if g["hooks"]]
     for each in blocks:
         for key in [k for k in each["bindings"] if k.startswith("ours")]:
@@ -710,9 +746,9 @@ def written(draw: random.Random, settings: dict, number: int) -> dict:
         name = draw.choice([f"ours-{part}", f"ours-{number}-{part}"])
         same = [g for g in groups if g["matcher"] == "Bash"]
         if same and draw.random() < 0.5:
-            same[0]["hooks"].append(run(name))
+            same[0]["hooks"].append(start(draw, name))
         else:
-            groups.append(group(run(name)))
+            groups.append(group(start(draw, name)))
         block = next((b for b in blocks if b["context"] == "Chat"), None)
         if block is None:
             blocks.append(block := {"context": "Chat", "bindings": {}})
@@ -780,6 +816,39 @@ def test_later_entries_in_a_group_of_aisync(station, first, tmp_path):
     assert station.json(".claude/settings.json") == {"hooks": {"Stop": [{"hooks": [run("mine")]}]}}
     mine = {"context": "Chat", "bindings": {"ctrl+b": "chat:mine"}}
     assert station.json(".claude/keybindings.json")["bindings"] == [mine]
+
+
+def test_later_key_bindings_of_herdr(station, first, tmp_path):
+    station.write(".config/herdr/config.toml", "x = 1\n")
+    text = '[keys]\nnext_tab = "alt+a"\n\n[[keys.command]]\nkey = "prefix+{}"\ncommand = "{}"\n'
+    own = '\n[[keys.command]]\nkey = "prefix+m"\ncommand = "mytool"\n'
+    file = ".config/herdr/config.toml"
+    first.write(file, text.format("g", "lazygit"))
+    station.setup(newer(first, tmp_path))
+    later = station.read(file).replace("[keys]\n", '[keys]\nlast_tab = "alt+l"\n')
+    assert "lazygit" in later and "last_tab" in later
+    station.write(file, later + own)
+    station.answers["  > "] = "m"
+    assert station.remove() == []
+    commands = [{"key": "prefix+m", "command": "mytool"}]
+    assert tomllib.loads(station.read(file)) == {
+        "x": 1,
+        "keys": {"last_tab": "alt+l", "command": commands},
+    }
+
+
+def test_a_later_write_of_key_bindings_of_herdr():
+    """The record of aisync gets only the change of the write."""
+
+    def table(*names: str, **more) -> dict:
+        return {"keys": {**more, "command": [{"key": n, "command": n} for n in names]}}
+
+    ours = table("a", next="x")
+    carry(ours, table("a", "mine", next="x", tab="y"), table("b", "mine", next="z", tab="y"))
+    assert ours == table("b", next="z")
+    now = table("b", "mine", next="z", tab="y")
+    _take_back(now, ours, {})
+    assert now == table("mine", tab="y")
 
 
 def test_an_undo_brings_back_a_value_of_the_user(station, company, archive, first, tmp_path):

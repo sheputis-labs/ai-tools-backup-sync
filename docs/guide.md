@@ -189,7 +189,7 @@ A secret that reached GitHub is not secret any more, also in a private repositor
    1. On each machine, run `aisync remove --keep-files`. Your configuration stays, but the tool forgets its decisions and the stored secrets.
    2. Delete the repository on GitHub.
    3. On one machine, set the class of step 2 again, because the tool forgot it: `aisync classify ITEM account`. Then run `aisync init`, `aisync resolve`, and `aisync push`.
-   4. Each other machine still has the old value in its files. Run `aisync init` and `aisync pull` there. If the pull shows a conflict for this item, take the version of the repository with `r`. If the item stays local, change the value by hand.
+   4. Each other machine still has the old value in its files, and it forgot the class too. If you used the class `account` in step 2, first run the same `aisync classify ITEM account` there. Without it, the next push sends the item. Then run `aisync init` and `aisync pull`. If the pull shows a conflict for this item, take the version of the repository with `r`. If the item stays local, change the value by hand.
 
 ## Without GitHub
 

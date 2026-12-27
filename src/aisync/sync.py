@@ -84,7 +84,7 @@ COMMON = (
     *("ruby", "tmux", "uv", "uvx", "wget", "yarn"),
 )
 MOST_NAMES = 20
-NO_FOLDER = "has no folder on this machine. To bring it back, run: aisync pull"
+NO_FOLDER = "has no folder on this machine, so its items stay as they are"
 # A warning about another machine does not say that this item is wrong.
 ADVICE = {"version"}
 RULES = "aisync.toml"
@@ -604,11 +604,7 @@ class Engine:
             if reason or not chosen:
                 wanted.remove(unit)
                 self._leave(result, view, target, base, unit, reason)
-        if self.machine.os in ("macos", "windows"):
-            for unit in _twins(target, wanted):
-                wanted.remove(unit)
-                reason = "another item has this name in upper or lower case"
-                self._leave(result, view, target, base, unit, reason)
+        self._leave_twins(result, view, target, base, wanted)
         conflicts = []
         for conflict in view.merged.conflicts:
             if unit_of(conflict.address) in selected:
@@ -629,6 +625,7 @@ class Engine:
         self._same_answer = ""
         for conflict in conflicts:
             self._resolve(conflict, view, result, target, base, wanted)
+        self._leave_twins(result, view, target, base, wanted, resolved=True)
         self._get_secrets(view, target, wanted)
         wanted.sort(key=lambda u: is_data(u[0]))  # a setting can depend on a file
         for unit in list(wanted):
@@ -667,12 +664,30 @@ class Engine:
         items = (i for group in groups for i in self.store.apply(group or []))
         return {i.file for i in items if i.cls is SyncClass.SYNC and not i.key}
 
+    def _leave_twins(self, result, view: View, target, base, wanted, *, resolved=False) -> None:
+        """On macOS and Windows, two names that differ only in case are one file."""
+        if self.machine.os not in ("macos", "windows"):
+            return
+        # Before the answer to a conflict, nobody knows if the old name stays.
+        open_ = set() if resolved else {c.address[0] for c in view.merged.conflicts}
+        for unit in _twins(target, wanted, open_):
+            wanted.remove(unit)
+            reason = "another item has this name in upper or lower case"
+            self._leave(result, view, target, base, unit, reason)
+
     def _recover(self) -> None:
         """A pull stopped after it wrote files. Then a file of this machine can be new only
         because one of these files names it."""
-        pending = self._json(self.pending_file)
+        try:
+            pending = self._json(self.pending_file)
+            known = {*pending["sent"], *pending["coming"]} if pending else set()
+        except (SyncError, KeyError, TypeError):
+            raise SyncError(
+                f"a record of a pull that stopped is damaged. Delete {self.pending_file}, and "
+                "then read the plan of the next push with care"
+            ) from None
         if pending:
-            new = self._sent_files() - {*pending["sent"], *pending["coming"]}
+            new = self._sent_files() - known
             self.store.named |= new
             self._save()
 
@@ -707,6 +722,7 @@ class Engine:
         if not self.interactive:
             raise SyncError("the vault changed on two machines. Pull in a terminal")
         self.say("The vault changed on two machines. First, open the vault of this machine.")
+        self.say("If the password of the repository is lost, run: aisync secrets new-vault")
         first, password = vaults.open_with_tries(here, self.ask_hidden)
         self.say("Now open the vault of the repository.")
         second, _ = vaults.open_with_tries(there, self.ask_hidden)
@@ -1635,13 +1651,13 @@ def view_addresses(merged: Merged, file: str, wanted: Iterable[Address]) -> Iter
             yield address
 
 
-def _twins(target: State, wanted: list[Address]) -> list[Address]:
+def _twins(target: State, wanted: list[Address], skip: set[str]) -> list[Address]:
     """Units with a file that is the same as another file on macOS and Windows."""
     names: dict[str, str] = {}
     arriving = {file for unit in wanted for file, _ in target.under(unit)}
-    for file in sorted(target.names(), key=lambda f: (f in arriving, f)):
+    for file in sorted(target.names() - skip, key=lambda f: (f in arriving, f)):
         names.setdefault(folded(file), file)
-    return [u for u in wanted if any(names[folded(f)] != f for f, _ in target.under(u))]
+    return [u for u in wanted if any(names.get(folded(f), f) != f for f, _ in target.under(u))]
 
 
 def _files(state: State, unit: Address) -> list[str]:

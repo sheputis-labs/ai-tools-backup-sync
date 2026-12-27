@@ -387,15 +387,20 @@ def _take_back(now: Any, written: Mapping, old: Mapping, path: tuple = ()) -> li
             said += _take_back(value, ours, below, (*path, name))
             if not value and first is MISSING:
                 del now[name]
-        elif isinstance(value, list) and isinstance(ours, list) and not main(now):
+        elif isinstance(value, list) and _is_list(ours, first) and not main(now):
             before = first if isinstance(first, list) else []
-            rest = _take_out(value, ours, before)
+            rest = _take_out(value, ours if isinstance(ours, list) else [], before)
             _set(now, name, rest if rest or first is not MISSING else MISSING)
             if any(not within(entry, before) for entry in rest):
                 said.append(f"{place} has later entries of you, so they stay")
         elif value is not MISSING:
             said.append(stays)
     return said
+
+
+def _is_list(ours: Any, first: Any) -> bool:
+    """True also if aisync removed the complete list of the user."""
+    return isinstance(ours, list) or (ours is MISSING and isinstance(first, list))
 
 
 def _set(table: Any, name: str, value: Any) -> None:

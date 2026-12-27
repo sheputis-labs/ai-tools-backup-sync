@@ -5,6 +5,7 @@
 
 import json
 import secrets
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ FORMAT = 1
 SHORTEST_PASSWORD = 16
 WORDS = 6
 TRIES = 3
+PAUSE = 1.0
 
 
 class VaultError(RuntimeError):
@@ -71,10 +73,20 @@ def seal(vault: Vault, password: str) -> bytes:
 
 
 def decrypt(content: bytes, password: str) -> bytes:
-    try:
-        return pyrage.passphrase.decrypt(content, password)
-    except pyrage.DecryptError:
-        raise WrongPassword from None
+    """The library first measures the speed of the computer. If the work for this file would
+    take too long, it stops. A busy computer can be fast enough a moment later."""
+    for left in range(TRIES - 1, -1, -1):
+        try:
+            return pyrage.passphrase.decrypt(content, password)
+        except pyrage.DecryptError as error:
+            if not str(error).startswith("Excessive work"):
+                raise WrongPassword from None
+        if left:
+            time.sleep(PAUSE)
+    raise VaultError(
+        "this computer is too slow or too busy to open the file. The password can be correct. "
+        "Close other programs, and try again"
+    )
 
 
 def encrypt(content: bytes, password: str) -> bytes:

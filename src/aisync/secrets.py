@@ -121,7 +121,7 @@ def _switch(value: str) -> bool:
     if _holds_login(value):
         return False
     return bool(
-        re.fullmatch(r"\d{1,6}|true|false|yes|no|on|off", value, re.I)
+        re.fullmatch(r"\d{1,6}|true|false|yes|no|on|off|enabled|disabled|none|null", value, re.I)
         or re.match(r"(?:https?://|~/|\.{1,2}/|[A-Za-z]:[\\/])", value)
         or re.match(rf"/(?:{_TOP_FOLDERS})(?:/|$)", value)
     )

@@ -1,5 +1,8 @@
 import json
 import os
+import re
+from functools import partial
+from types import SimpleNamespace
 
 import pytest
 from conftest import write
@@ -281,6 +284,32 @@ def test_vault_content_and_password():
         vault.seal({}, "123456789")
     with pytest.raises(VaultError, match="repeats"):
         vault.seal({}, "a" * 20)
+
+
+def test_a_busy_computer_is_no_wrong_password(monkeypatch):
+    content, calls = vault.seal({"A": Entry("VALUE-1")}, PASSWORD), []
+    real = vault.pyrage.passphrase.decrypt
+    monkeypatch.setattr(vault, "PAUSE", 0)
+
+    def decrypt(data, password, stops):
+        calls.append(1)
+        if len(calls) <= stops:
+            raise vault.pyrage.DecryptError("Excessive work parameter for passphrase.")
+        return real(data, password)
+
+    library = SimpleNamespace(DecryptError=vault.pyrage.DecryptError)
+    monkeypatch.setattr(vault, "pyrage", library)
+    library.passphrase = SimpleNamespace(decrypt=partial(decrypt, stops=1))
+    assert vault.unseal(content, PASSWORD)["A"].value == "VALUE-1"
+    library.passphrase = SimpleNamespace(decrypt=partial(decrypt, stops=99))
+    with pytest.raises(VaultError, match="too slow or too busy") as error:
+        vault.unseal(content, PASSWORD)
+    assert not isinstance(error.value, WrongPassword)
+    # The real library uses these words for a file that needs a lot of work.
+    monkeypatch.undo()
+    slow = re.sub(rb"(-> scrypt \S+) \d+", rb"\1 40", content, count=1)
+    with pytest.raises(vault.pyrage.DecryptError, match=r"^Excessive work"):
+        vault.pyrage.passphrase.decrypt(slow, PASSWORD)
 
 
 def test_generated_passwords():

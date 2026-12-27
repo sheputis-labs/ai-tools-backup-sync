@@ -15,7 +15,17 @@ MAIN = ("command", "url", "source", "prompt")
 
 
 def main(entry: Any) -> dict:
-    return {n: entry[n] for n in MAIN if n in entry} if isinstance(entry, Mapping) else {}
+    """What an entry starts or loads. A list with this name holds other entries, for example
+    `[[keys.command]]` of Herdr."""
+    if not isinstance(entry, Mapping):
+        return {}
+    return {n: entry[n] for n in MAIN if n in entry and not isinstance(entry[n], list)}
+
+
+def _identity(entry: Any) -> dict:
+    """Two entries of a list can start one program with other arguments, or with other keys."""
+    found = main(entry)
+    return found | {n: entry[n] for n in ("args", "key") if n in entry} if found else {}
 
 
 def list_in(entry: Any, name: str) -> list:
@@ -28,8 +38,9 @@ def within(entry: Any, entries: list) -> bool:
 
 
 def alike(one: Any, two: Any) -> bool:
-    same_main = bool(main(one)) and equal(main(one), main(two))
-    return equal(one, two) or same_main or same_frame(one, two)
+    same = bool(main(one)) and equal(_identity(one), _identity(two))
+    both = is_group(one) and is_group(two) and same_frame(one, two)
+    return equal(one, two) or same or both
 
 
 def same_frame(one: Any, two: Any) -> bool:

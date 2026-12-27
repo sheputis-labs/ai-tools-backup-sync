@@ -20,6 +20,7 @@ from aisync.inventory import collect
 from aisync.model import SyncClass
 from aisync.state import StateError
 from aisync.store import NAMED
+from aisync.sync import SyncError
 
 # M1: a file of this machine that only a pulled file names.
 
@@ -119,7 +120,7 @@ def test_the_name_of_a_variable_decides(box, origin, name, value):  # noqa: F811
 def test_plain_variables_stay_plain(box):  # noqa: F811
     one = box("one")
     plain = {
-        "DISABLE_LOGIN": "1",
+        "DISABLE_LOGIN": "disabled",
         "SSH_KEY": "~/.ssh/id_x",
         "BYPASS": "some-host",
         "MAX_THINKING_TOKENS": "31999",
@@ -162,6 +163,35 @@ def test_two_names_for_one_file_on_macos(box):  # noqa: F811
     del names[left]
     assert os.listdir(two.home / ".claude/themes") == list(names)
     assert two.json(f".claude/themes/{next(iter(names))}")["name"] == next(iter(names.values()))
+
+
+@pytest.mark.parametrize("answer", ["r", "l"])
+def test_a_rename_in_another_case_with_a_local_change(pair, answer):  # noqa: F811
+    one, two = pair
+    old, new = ".claude/rules/Style.md", ".claude/rules/style.md"
+    one.write(old, "a\nb\nc\n")
+    one.push()
+    two.pull()
+    (one.home / old).unlink()
+    one.write(new, "a\nb\nc\n")
+    one.push()
+    two.write(old, "a\nb\nMINE\n")
+    two.answers["  > "] = answer
+    result = two.pull()
+    names = os.listdir(two.home / ".claude/rules")
+    if answer == "r":
+        assert not result.left and "style.md" in names and "Style.md" not in names
+        assert two.read(new) == "a\nb\nc\n"
+    else:
+        assert "Style.md" in names and two.read(old) == "a\nb\nMINE\n"
+
+
+@pytest.mark.parametrize("text", ["{", "{}x", '{"sent": []}', "[1]"])
+def test_a_damaged_record_of_a_stopped_pull(pair, text):  # noqa: F811
+    _, two = pair
+    (two.home / "state/pending.json").write_text(text)
+    with pytest.raises(SyncError, match=r"Delete .*pending\.json"):
+        two.push()
 
 
 @pytest.mark.parametrize("arg", ["--host=10.1.2.3", "10.1.2.3:5432", "192.168.0.7", "172.20.1.1"])
