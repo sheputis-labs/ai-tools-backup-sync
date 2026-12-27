@@ -45,8 +45,14 @@ def analyze(
     which: Callable[[str], object] | None = None,
     known: Mapping[str, str] | None = None,
     scan: Scanner | None = None,
+    mine: Callable[[Item], bool] = lambda item: item.cls is SyncClass.SYNC and not item.private,
+    portable: bool = True,
 ) -> Report:
-    """`known` holds the stored secrets of this machine. `scan` replaces gitleaks in tests."""
+    """`known` holds the stored secrets of this machine. `scan` replaces gitleaks in tests.
+
+    `mine` selects the items of one repository. Items of the private repository belong to one
+    account or machine, so without `portable` only secrets and broken files count.
+    """
     targets, which = tuple(targets), which or machine.which
     variables = Variables.of(machine, {k: v for k, v in store.variables().items() if v})
     kinds = collect_markers(machine, store.markers)
@@ -64,7 +70,7 @@ def analyze(
             report.undecided.append(item)
         elif item.cls in (SyncClass.ACCOUNT, SyncClass.MACHINE):
             report.local_only.append(item)
-        if item.cls is not SyncClass.SYNC:
+        if item.error or not mine(item):
             continue
         report.checked += 1
         parts = list(pieces(machine, item))
@@ -72,6 +78,8 @@ def analyze(
         lines = commands_of(item, value_of(machine, item) if item.key else None)
         if not item.key:
             names += [(item, name) for name, _ in files_of(machine, item)]
+        if not portable:
+            continue
         found += _link(item, variables)
         found += checks.commands(item, lines)
         for program in checks.programs_of(item, parts, lines):
@@ -85,13 +93,16 @@ def analyze(
     result = scan_items(groups, variables, Placeholders(known or {}), accepted, scan)
     report.secrets, report.scan_error = result.secrets, result.error
     found += _secrets(result, known or {})
-    for piece, text in result.portable:
+    for piece, text in result.portable if portable else ():
         found += checks.paths(piece, text)
         found += checks.machine_values(piece, text, machine.hostname)
         found += checks.markers(piece, text, pattern, kinds)
         found += checks.scripts(piece)
     for piece, text in result.broken:
         found.append(Finding("round-trip", Severity.BLOCK, piece.item, text, text, piece.file))
+    if not portable:
+        _sort(report, store, found)
+        return report
     found += checks.file_names(names)
     found += key_findings(machine, store, items)
     found += _programs(needs, machine, targets, profiles, which)

@@ -24,6 +24,8 @@ def locate(machine: Machine, item: Item) -> Path:
     if item.path.startswith("~/"):
         return machine.home / item.path[2:]
     path = Path(item.path)
+    if item.tool == "claude" and item.path.startswith("projects/@home"):
+        path = Path(claude.project_folder(item.path, machine))
     if path.is_absolute():
         return path
     if item.tool == "claude":

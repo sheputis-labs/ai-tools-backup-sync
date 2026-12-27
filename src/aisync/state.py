@@ -165,6 +165,20 @@ class State:
             if covers(area, (file, ())):
                 yield file, self.get((file, ()))
 
+    def leaves(self) -> Iterator[Address]:
+        """The address of each value and each file."""
+
+        def walk(data: Mapping, key: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
+            for name, value in data.items():
+                if isinstance(value, Mapping) and value:
+                    yield from walk(value, (*key, name))
+                else:
+                    yield (*key, name)
+
+        yield from ((file, ()) for file in self.files)
+        for file, data in self.data.items():
+            yield from ((file, key) for key in walk(data, ()))
+
     def clone(self) -> "State":
         return State(dict(self.files), {f: copy(d) for f, d in self.data.items()})
 

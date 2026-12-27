@@ -148,6 +148,10 @@ Both are private on GitHub. The split exists for the guest case. A clone puts ev
  
 Setup pins the account and the repository ID. This matters, because a user can have a personal and a work account signed in. Before each push, the tool asks GitHub for the visibility. If the repository is not private, the push stops. If GitHub does not answer, the push stops too.
 
+Git gets the token of the pinned account through its environment. The tool also turns off credential helpers and address rules from the git configuration of the user, because both can lead to another account.
+
+Each repository says in `aisync.toml` which of the two it is, and `init` refuses the wrong one. An item belongs to exactly one repository on a machine. If the private repository holds an item, the portable side leaves it alone.
+
 `docs/options-analysis.md` explains why a gist is not in this change. In short, a secret gist is not private: anyone with the URL can read it.
 
 The owner of a configuration repository can be a user account or an organization. In an organization, other members can have read access to a private repository. So `init` shows who can read the repository, and asks for confirmation if the user is not the only one.
@@ -180,7 +184,9 @@ The class `account` covers these items:
 
 Portable files can also hold account content in prose. For example, a skill can name a client. So the tool builds a list of markers from this machine: email addresses, GitHub account names, organization names in git remotes, host names, and terms that the user adds. A marker in a portable item is a `block` finding until the user removes it, accepts it, or moves the text to an account item. The list itself is sensitive, so it stays on the machine and never enters the portable repository.
 
-`status` lists the items that stay local, so the user knows that they have no backup. An opt-in is for one item and needs a role, for example `personal`.
+`status` lists the items that stay local, so the user knows that they have no backup. An opt-in is for one item and needs a role, for example `personal`. One hook has no fixed name, so it cannot be opted in.
+
+Claude Code names a project folder after its full path, so the name holds the user name. The portable form uses `projects/@home-...` for a project in the home folder. The memory of a project then reaches the correct folder on another machine.
 
 ### 16. Setup and guest mode
 
@@ -196,7 +202,7 @@ With `--guest`, these rules also apply:
 
 `aisync remove` ends the use of a machine. It puts back the files from before the setup, removes the plugins, skills, and secrets that the tool added, and deletes the local state. It asks before it touches a file that changed after the setup.
 
-An export holds only the portable set by default, so an archive is safe to carry to a client.
+An export holds only the portable set by default, so an archive is safe to carry to a client. An archive is a zip file with the repository layout and a manifest. The tool checks all paths and checksums before it uses one file. A full archive is the same zip file, encrypted in the age format. A restore has no last synced version to compare with, so it asks about each item that is different on the machine.
 
 ### 17. Skills, plugins, mods, and styling as units
 
@@ -228,6 +234,8 @@ aisync check [--target X]   run the analysis only
 aisync resolve              decide each open finding and store the rule
 aisync classify ITEM CLASS  set the class of one item
 aisync marker               add a term, for example a client name, that must not leave
+aisync opt-in ITEM          send one account item to the private repository
+aisync role [NAME]          show the roles of this machine, or add one
 aisync push | pull          sync one way, with a plan before each write
 aisync diff [item]          show differences in portable form
 aisync undo [snapshot]      restore a snapshot
@@ -247,7 +255,7 @@ ai-tools-config
   layers/os/<os>/...  layers/role/<role>/...
 
 ai-tools-config-private     optional
-  account/...               opted-in account items, each with a role
+  account/<role>/...        opted-in account items
   layers/machine/<id>/...
   machines/<id>.toml        operating system, roles, tool versions
   vault/secrets.age

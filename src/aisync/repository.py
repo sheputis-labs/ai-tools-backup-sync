@@ -8,7 +8,7 @@ outside the clone.
 import os
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 
@@ -38,8 +38,9 @@ class BehindError(RepositoryError):
 
 
 class Repository:
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, access: Callable[[], dict[str, str]] | None = None):
         self.folder = folder
+        self.access = access  # gives git the credential for a transfer
 
     @property
     def connected(self) -> bool:
@@ -52,6 +53,8 @@ class Repository:
             if name in os.environ:
                 env[name] = os.environ[name]
         env |= {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+        if self.access and args[0] in ("fetch", "push"):
+            env |= self.access()
         try:
             return subprocess.run(
                 command, cwd=self.folder, env=env, input=data, capture_output=True,

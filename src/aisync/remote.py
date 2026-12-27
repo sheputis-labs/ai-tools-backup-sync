@@ -5,7 +5,7 @@ that the user confirmed, or not at all.
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -68,10 +68,20 @@ def for_system(file: str, data: Mapping, system: str, keymap: KeyMap | None) -> 
 
 
 class Remote:
-    def __init__(self, tree: Tree, machine: Machine, store: Store):
+    def __init__(
+        self,
+        tree: Tree,
+        machine: Machine,
+        store: Store,
+        layers: list[str] | None = None,
+        place: Callable[[Address], int] | None = None,
+    ):
+        """`layers` names other layers than those of the portable repository. `place` gives
+        the layer for a new item."""
         self.tree = dict(tree)
         self.machine, self.store = machine, store
-        self.prefixes = layer_prefixes(machine.os, store.local.roles)
+        self.layers, self.place = layers, place
+        self.prefixes = layers or layer_prefixes(machine.os, store.local.roles)
         self.refused: list[tuple[Address, str]] = []
         self.state = self._effective()
 
@@ -102,7 +112,8 @@ class Remote:
     def _views(self, file: str, documents: Sequence[Document]) -> list[dict]:
         """The layers as this machine sees them. Only the base can need a key map."""
         plain = [merge([d.data]) for d in documents]
-        plain[0] = for_system(file, plain[0], key_system(self.machine), self._keymap(file))
+        if self.layers is None:
+            plain[0] = for_system(file, plain[0], key_system(self.machine), self._keymap(file))
         return plain
 
     def _effective(self) -> State:
@@ -169,7 +180,7 @@ class Remote:
                 self._write_data(file, {} if value is MISSING else value)
             else:
                 self._write_blob(file, value)
-        again = Remote(self.tree, self.machine, self.store)
+        again = Remote(self.tree, self.machine, self.store, self.layers, self.place)
         for file in again.state.names() | new.names():
             if not equal(again.state.get((file, ())), new.get((file, ()))):
                 raise StateError(f"cannot store the change of {file} in the layers")
@@ -183,7 +194,11 @@ class Remote:
             if f"{prefix}/{file}" in self.tree or file in flags[i]["links"]
         ]
         # A deletion leaves each layer. A change goes to the last layer that holds the file.
-        touched = holders if value is MISSING else [holders[-1] if holders else 0]
+        touched = (
+            holders
+            if value is MISSING
+            else [holders[-1] if holders else self._new_layer((file, ()))]
+        )
         for index in touched:
             place, flag = f"{self.prefixes[index]}/{file}", flags[index]
             self.tree.pop(place, None)
@@ -195,6 +210,9 @@ class Remote:
                 self.tree[place] = value.content
                 flag["executable"] += [file] if value.executable else []
             self._save_flags(self.prefixes[index], flag)
+
+    def _new_layer(self, address: Address) -> int:
+        return self.place(address) if self.place else 0
 
     def _save_flags(self, prefix: str, flags: dict) -> None:
         used = {"executable": sorted(flags["executable"]), "links": flags["links"]}
@@ -212,6 +230,8 @@ class Remote:
         system_layer = sum(p.startswith("layers/os/") for p in self.prefixes)
 
         def route(key: tuple[str, ...], value: Any) -> int:
+            if self.layers is not None:
+                return self._new_layer((file, key))
             return system_layer if self._one_system(file, key, value) else 0
 
         for edit in plan_edits(views, new, route):

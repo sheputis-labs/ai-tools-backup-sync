@@ -23,6 +23,7 @@ from .portable import RoundTripError, same
 from .private import restrict
 from .secrets import MissingSecrets, Placeholders, capture_item, capture_piece
 from .shipped import Shipped, apply_difference
+from .sides import IN_PRIVATE, Side
 from .snapshots import Snapshot
 from .state import (
     MISSING,
@@ -110,6 +111,7 @@ def capture(
     *,
     hold: Callable[[Any], bool],
     known_flags: State,
+    side: Side,
 ) -> Local:
     """`hold` selects the findings that stop an item. `known_flags` gives the executable flag
     on Windows, where files do not have one."""
@@ -123,9 +125,12 @@ def capture(
             local.missing.add(tool)
             continue
         for item in store.apply(group):
-            _one(reader, local, item, store, stopped)
+            _one(reader, local, item, store, stopped, side)
+    local.held |= side.held()
     for rules in (store.shared, store.local):
         for choice in rules.choices:
+            if side.private and choice.cls is not SyncClass.ACCOUNT:
+                continue
             if choice.cls in LOCAL_CLASSES and choice.key[:1] != ("hooks",):
                 local.held.setdefault((choice.item, choice.key), _NOTES[choice.cls])
             elif not _for_us(choice, machine, store):
@@ -145,18 +150,22 @@ def _for_us(choice: Any, machine: Machine, store: Store) -> bool:
     )
 
 
-def _one(reader: "_Reader", local: Local, item: Item, store: Store, stopped: Mapping) -> None:
+def _one(
+    reader: "_Reader", local: Local, item: Item, store: Store, stopped: Mapping, side: Side
+) -> None:
     hook = item.key[:1] == ("hooks",) and len(item.key) == 5
     address = (item.file, item.key[:2] if hook else item.key)
+    if hook and side.private:
+        return
     if item.error:
         local.held[item.file, ()] = item.error
     elif item.cls is SyncClass.NEVER and item.note == UNCHANGED:
         return  # the default of Herdr, so a version from the repository can replace it
-    elif item.cls is not SyncClass.SYNC:
+    elif not side.mine(item):
         if hook:
             reader.own_hook(item)
         else:
-            local.held[reader.portable(address)] = _NOTES[item.cls]
+            local.held[reader.portable(address)] = _NOTES.get(item.cls, IN_PRIVATE)
     elif not _for_us(item, reader.machine, store):
         local.held[reader.portable(address)] = OTHER_MACHINES
     elif item.place in stopped:

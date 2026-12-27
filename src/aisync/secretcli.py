@@ -73,6 +73,7 @@ def fill(
     ask: Ask = hidden,
     say=print,
     need: dict[str, list[str]] | None = None,
+    vault_content: bytes = b"",
 ) -> list[str]:
     """Get each missing value: from the vault first, then from the user.
 
@@ -84,10 +85,11 @@ def fill(
         say("No secret is missing.")
         return []
     file = vault_file(store)
-    if file.is_file():
+    content = vault_content or (file.read_bytes() if file.is_file() else b"")
+    if content:
         say(f"{len(missing)} secrets are missing, and a vault exists.")
         try:
-            vault, _ = vaults.open_with_tries(file, ask)
+            vault, _ = vaults.open_with_tries(content, ask)
         except VaultError as error:
             say(f"{error}. Enter each value instead.")
         else:
@@ -127,7 +129,7 @@ def backup(
     file = vault_file(store)
     vault: Vault = {}
     if file.is_file():
-        vault, password = vaults.open_with_tries(file, ask)
+        vault, password = vaults.open_with_tries(file.read_bytes(), ask)
     else:
         say(f"This creates an encrypted vault with {len(values)} secrets:")
         for name in sorted(values):
@@ -145,6 +147,10 @@ def backup(
         return True
     vaults.save(file, new, password)
     say(f"The vault holds {len(new)} secrets: {file}")
+    if "private" not in store.connections:
+        say("It is only on this machine. For a backup, run: aisync init --private")
+    else:
+        say("To send it to the private repository, run: aisync push")
     return True
 
 
@@ -170,7 +176,7 @@ def change_password(store: Store, ask: Ask = hidden, confirm: Ask = input, say=p
     file = vault_file(store)
     if not file.is_file():
         raise VaultError("there is no vault")
-    vault, _ = vaults.open_with_tries(file, ask)
+    vault, _ = vaults.open_with_tries(file.read_bytes(), ask)
     vaults.save(file, vault, new_password(ask, confirm, say))
     say(
         "The vault has the new password. Old copies in the git history still open with the old "

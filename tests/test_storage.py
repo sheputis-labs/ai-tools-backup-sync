@@ -1,0 +1,584 @@
+"""GitHub, the private repository, and archives. A fake `gh` answers, and git is real."""
+
+import io
+import json
+import os
+import subprocess
+import zipfile
+from pathlib import Path
+
+import pytest
+from test_sync import Box, history
+
+from aisync import cli, github
+from aisync.archive import ArchiveError, unpack
+from aisync.connect import Connector, InitStopped
+from aisync.github import GitHub, GitHubError, accounts
+from aisync.model import Item, SyncClass
+from aisync.secretstore import SecretStore
+from aisync.store import Connection, Store, StoreError
+from aisync.sync import Engine, Stopped, SyncError
+
+PASSWORD = "invented long password 1"
+MEMORY = "claude/projects/@home-work/memory"
+
+
+class FakeGitHub:
+    """Answers the calls of `gh`, and keeps each repository as a bare git folder."""
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+        self.repos: dict[str, dict] = {}
+        self.logins = ["me", "me-at-work"]
+        self.readers: list[str] = []
+        self.online = True
+        self.calls: list[tuple[str, str]] = []
+
+    def path(self, name: str) -> Path:
+        return self.folder / (name.replace("/", "_") + ".git")
+
+    def add(self, name: str, visibility: str = "private") -> dict:
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.path(name)], check=True)
+        self.repos[name] = {
+            "id": len(self.repos) + 1,
+            "full_name": name,
+            "visibility": visibility,
+            "permissions": {"push": True},
+        }
+        return self.repos[name]
+
+    def __call__(self, args, env):
+        assert "GITHUB_TOKEN" not in env
+        if args[:2] == ["auth", "status"]:
+            hosts = [
+                {"login": n, "active": n == "me-at-work", "state": "success"} for n in self.logins
+            ]
+            return 0, json.dumps({"hosts": {"github.com": hosts}}), ""
+        if args[:2] == ["auth", "token"]:
+            login = args[-1]
+            return (0, f"token-{login}\n", "") if login in self.logins else (1, "", "no")
+        path = args[3]
+        self.calls.append((env["GH_TOKEN"].removeprefix("token-"), path))
+        if not self.online:
+            return 1, "", "error connecting to api.github.com"
+        answer = self.answer(path, args)
+        return (0, json.dumps(answer), "") if answer is not None else (1, "", "gh: HTTP 404")
+
+    def answer(self, path, args):
+        fields = dict(a.split("=", 1) for a in args if "=" in a)
+        if path in ("user/repos", "orgs/team/repos"):
+            assert fields["private"] == "true"
+            return self.add(("me/" if path == "user/repos" else "team/") + fields["name"])
+        if path.startswith("user/orgs"):
+            return [{"login": "team"}]
+        if path == "orgs/team":
+            return {"default_repository_permission": "read"}
+        if path.startswith("orgs/team/members"):
+            return [{"login": "me"}, {"login": "other"}]
+        if path.startswith("repositories/"):
+            return next((r for r in self.repos.values() if str(r["id"]) == path[13:]), None)
+        name = "/".join(path.split("/")[1:3])
+        if path.split("?")[0].endswith("/collaborators"):
+            return [{"login": n} for n in ("me", *self.readers)]
+        return self.repos.get(name)
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch) -> FakeGitHub:
+    fake = FakeGitHub(tmp_path)
+    monkeypatch.setattr(github, "run_gh", fake)
+    monkeypatch.setenv("GITHUB_TOKEN", "from the environment")
+    return fake
+
+
+class Real(Box):
+    """A machine that uses the real check, against the fake GitHub."""
+
+    def __init__(self, home, hub, os_name="macos"):
+        super().__init__(home, os_name)
+        self.hub = hub
+
+    def init(self, kind="portable", **answers):
+        # The menu lists the active account first, and the account of the user second.
+        menus = iter(["1"] if kind == "private" else ["2", "1"])
+        self.answers = {**answers, "Name of": ""}
+
+        def answer(prompt):
+            return next(menus) if prompt == "  > " else self.answer(prompt)
+
+        store = Store.open(self.machine)
+        connector = Connector(
+            self.machine, store, answer, self.said.append,
+            url_of=lambda repo: str(self.hub.path(repo.name)),
+        )  # fmt: skip
+        result = connector.init(kind)
+        self.answers = {}
+        return result
+
+    def side(self, private=False, run="r") -> Engine:
+        store = Store.open(self.machine)
+        return Engine(
+            self.machine, store, SecretStore(store.folder), self.interactive, self.answer,
+            self.hidden, self.said.append, scan=self.scan, private=private, run=run,
+        )  # fmt: skip
+
+    def hidden(self, prompt):
+        return self.answers.get("hidden", PASSWORD)
+
+    def opt_in(self, place: str, role: str) -> None:
+        store = Store.open(self.machine)
+        store.opt_in(cli._find(self.machine, store, place), role)
+        store.save()
+
+    def role(self, name: str) -> None:
+        store = Store.open(self.machine)
+        store.add_role(name)
+        store.save()
+
+    @property
+    def memory(self) -> Path:
+        name = "".join(c if c.isascii() and c.isalnum() else "-" for c in str(self.home))
+        return self.home / f".claude/projects/{name}-work/memory"
+
+
+def ordered(*answers):
+    left = list(answers)
+    return lambda prompt: left.pop(0)
+
+
+@pytest.fixture
+def one(tmp_path, hub) -> Real:
+    box = Real(tmp_path / "one", hub)
+    box.settings(model="opus", env={"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.acme.example"})
+    box.write(".claude/CLAUDE.md", "rules\n")
+    box.memory.mkdir(parents=True)
+    (box.memory / "MEMORY.md").write_text("FAKE-memory\n")
+    box.init()
+    return box
+
+
+@pytest.fixture
+def two(tmp_path, hub, one) -> Real:
+    one.side().push(yes=True)
+    box = Real(tmp_path / "two", hub)
+    box.init()
+    return box
+
+
+def test_init_asks_for_the_account_and_pins_it(one, hub):
+    connection = Store.open(one.machine).connections["portable"]
+    assert (connection.account, connection.name, connection.id) == ("me", "me/ai-tools-config", 1)
+    assert any("me-at-work" in line for line in one.said)
+    assert {login for login, _ in hub.calls} == {"me"}
+    assert hub.repos["me/ai-tools-config"]["visibility"] == "private"
+    hub.calls.clear()
+    one.side().push(yes=True)
+    assert {login for login, _ in hub.calls} == {"me"}  # me-at-work is the active account
+
+
+def test_token_goes_to_git_in_the_environment(hub):
+    values = GitHub("me").git_environment("https://github.com/me/x.git")
+    assert values["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraheader"
+    assert "token-me" not in str(values)  # it is encoded
+    with pytest.raises(GitHubError, match="not signed in"):
+        GitHub("nobody").token()
+    assert accounts() == ["me-at-work", "me"]
+
+
+def test_git_configuration_cannot_change_the_account(hub, tmp_path):
+    rule = '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n'
+    helper = "[credential]\n\thelper = another-account\n"
+    (tmp_path / "global").write_text(rule + helper)
+    url = "https://github.com/me/x.git"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = str(tmp_path / "global")
+
+    def git(*args, **extra):
+        run = subprocess.run(["git", *args], env=env | extra, capture_output=True, text=True)
+        return run.stdout.strip()
+
+    assert git("ls-remote", "--get-url", url) == "git@github.com:me/x.git"
+    pinned = GitHub("me").git_environment(url)
+    assert git("ls-remote", "--get-url", url, **pinned) == url
+    assert git("config", "credential.helper", **pinned) == ""
+
+
+def test_stopped_pull_does_not_bring_back_an_old_vault(one, two, hub, monkeypatch):
+    from aisync.repository import Repository
+    from aisync.secretcli import vault_file
+
+    one.init("private")
+    first, second = (vault_file(Store.open(b.machine)) for b in (one, two))
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_bytes(b"old vault")
+    one.side(True).push(yes=True)
+    two.init("private")
+    two.side(True).pull()
+    first.write_bytes(b"new vault")
+    one.side(True).push(yes=True)
+    two.side(True).pull(dry_run=True)
+    assert second.read_bytes() == b"old vault"
+    with monkeypatch.context() as patch:
+        patch.setattr(Repository, "advance", lambda self: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            two.side(True).pull()
+    two.side(True).pull()
+    two.side(True).push(yes=True)
+    one.side(True).pull()
+    assert first.read_bytes() == second.read_bytes() == b"new vault"
+
+
+def test_organization_shows_its_members(tmp_path, hub):
+    box = Real(tmp_path / "x", hub)
+    answers = ordered("", "2", "2", "", "n")
+    connector = Connector(box.machine, Store.open(box.machine), answers, box.said.append)
+    with pytest.raises(InitStopped):
+        connector.init()
+    assert "team has 2 members. Their access to each repository: read" in box.text
+    assert not hub.repos and not Store.open(box.machine).connections
+
+
+@pytest.mark.parametrize("visibility", ["public", "internal"])
+def test_a_repository_that_others_can_read(one, hub, visibility):
+    hub.repos["me/ai-tools-config"]["visibility"] = visibility
+    before = history(hub.path("me/ai-tools-config"))
+    with pytest.raises(StoreError, match=f"{visibility}.*replace each secret"):
+        one.side().push(yes=True)
+    assert history(hub.path("me/ai-tools-config")) == before
+    one.side().pull(yes=True)
+    assert "Warning" in one.text
+
+
+def test_push_stops_if_the_check_fails(one, hub):
+    hub.online = False
+    with pytest.raises(StoreError, match="cannot check"):
+        one.side().push(yes=True)
+
+
+def test_another_repository_with_the_same_name(one, hub):
+    hub.repos["me/ai-tools-config"]["id"] = 99
+    for action in (one.side().push, one.side().pull):
+        with pytest.raises(StoreError):
+            action(yes=True)
+
+
+def test_init_refuses_public_and_foreign_repositories(tmp_path, hub):
+    box = Real(tmp_path / "x", hub)
+    hub.add("me/ai-tools-config", "public")
+    with pytest.raises(InitStopped, match="public"):
+        box.init()
+    hub.repos["me/ai-tools-config"]["visibility"] = "private"
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", hub.path("me/ai-tools-config"), work], check=True)
+    (work / "app.py").write_text("x")
+    git = ["git", "-C", str(work), "-c", "user.name=x", "-c", "user.email=x@localhost"]
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+    subprocess.run([*git, "push", "-q", "origin", "HEAD:main"], check=True)
+    with pytest.raises(InitStopped, match="other files"):
+        box.init()
+    assert not Store.open(box.machine).portable.exists()
+
+
+def test_the_portable_repository_cannot_be_the_private_one(one):
+    one.side().push(yes=True)
+    with pytest.raises(InitStopped, match="in use"):
+        one.init("private", **{"Name of the repository": "ai-tools-config"})
+
+
+def test_deploy_key_can_only_pull(two, hub, tmp_path):
+    guest = Real(tmp_path / "guest", hub)
+    connector = Connector(guest.machine, Store.open(guest.machine), guest.answer, print)
+    connector.read_only(str(hub.path("me/ai-tools-config")))
+    hub.logins = []
+    guest.side().pull(yes=True)
+    assert guest.read(".claude/CLAUDE.md") == "rules\n"
+    with pytest.raises(StoreError, match="can only pull"):
+        guest.side().push(yes=True)
+    for url in ("https://me:FAKE@host/x", "ext::sh -c x", "--upload-pack=x"):
+        with pytest.raises(InitStopped):
+            connector.read_only(url)
+
+
+def test_newer_format_stops(one, hub):
+    one.side().push(yes=True)
+    store = Store.open(one.machine)
+    with pytest.raises(StoreError, match="upgrade"):
+        store.join(store.shared, b"", b"format = 99\n")
+
+
+def test_nothing_private_without_an_opt_in(one, two, hub):
+    two.side().pull()
+    assert list(hub.repos) == ["me/ai-tools-config"]
+    assert not two.memory.exists()
+
+
+def test_opt_in_for_one_memory_folder(one, two, hub, tmp_path):
+    two.side().pull()
+    one.init("private")
+    one.opt_in(MEMORY, "personal")
+    one.side().push(yes=True)
+    one.side(True).push(yes=True)
+    portable, private = (hub.path(f"me/ai-tools-config{end}") for end in ("", "-private"))
+    assert b"FAKE-memory" in history(private)
+
+    two.init("private")
+    two.side().pull()
+    two.side(True).pull()
+    assert not two.memory.exists()  # this machine does not have the role
+    two.role("personal")
+    two.side(True).pull()
+    assert (two.memory / "MEMORY.md").read_text() == "FAKE-memory\n"
+
+    (two.memory / "MEMORY.md").write_text("FAKE-memory\nmore\n")
+    assert two.side().push(yes=True).written == []
+    assert two.side(True).push(yes=True).written
+    one.side(True).pull()
+    assert (one.memory / "MEMORY.md").read_text() == "FAKE-memory\nmore\n"
+
+    # The user takes the item back. Each machine keeps its files.
+    store = Store.open(one.machine)
+    store.choose(cli._find(one.machine, store, MEMORY), SyncClass.ACCOUNT)
+    store.save()
+    assert one.side(True).push(yes=True).written
+    two.side(True).pull()
+    assert (two.memory / "MEMORY.md").exists() and (one.memory / "MEMORY.md").exists()
+
+    names = [b"FAKE-memory", b"personal", b"otel.acme", one.home.name.encode() + b"-work"]
+    for machine in (one, two):
+        names.append(Store.open(machine.machine).machine_id.encode())
+    objects = history(portable)
+    assert not [n for n in names if n in objects]
+
+
+def test_machine_values_return_to_the_same_machine(one, two, hub, tmp_path):
+    two.side().pull()
+    one.init("private")
+    store = Store.open(one.machine)
+    item = Item("claude", "settings.json", SyncClass.SYNC, key=("model",))
+    store.choose(item, SyncClass.MACHINE)
+    store.save()
+    one.settings(model="mine")
+    assert one.side().push(yes=True).written == []
+    one.side(True).push(yes=True)
+    name = Store.open(one.machine).machine_id
+    assert b"mine" not in history(hub.path("me/ai-tools-config"))
+
+    two.init("private")
+    two.side().pull()
+    two.side(True).pull()
+    assert two.json(".claude/settings.json")["model"] == "opus"
+
+    again = Real(tmp_path / "again", hub)
+    again.init(**{"Name of this machine": name})
+    again.init("private")
+    again.side().pull()
+    again.side(True).pull()
+    assert again.json(".claude/settings.json")["model"] == "mine"
+    assert again.side().push(yes=True).written == []
+    assert again.side(True).push(yes=True).written == []
+
+
+def test_undo_covers_both_repositories(one, two):
+    one.init("private")
+    one.opt_in(MEMORY, "personal")
+    one.side(True).push(yes=True)
+    two.init("private")
+    two.role("personal")
+    two.side(run="a").pull()
+    two.side(True, run="a").pull()
+    assert two.memory.exists() and (two.home / ".claude/CLAUDE.md").exists()
+    assert two.side().undo() == []
+    assert not two.memory.exists() and not (two.home / ".claude/CLAUDE.md").exists()
+    two.side(True).pull()
+    assert two.memory.exists()
+
+
+def test_vault_travels_and_merges(one, two, hub):
+    from aisync import secretcli, vault
+
+    one.init("private")
+    store = Store.open(one.machine)
+    file = secretcli.vault_file(store)
+    vault.save(file, {"A": vault.Entry("VALUE-A")}, PASSWORD)
+    one.side(True).push(yes=True)
+    two.init("private")
+    two.side(True).pull()
+    other = secretcli.vault_file(Store.open(two.machine))
+    assert other.read_bytes() == file.read_bytes()
+
+    vault.save(file, {"A": vault.Entry("VALUE-A"), "B": vault.Entry("VALUE-B")}, PASSWORD)
+    vault.save(other, {"A": vault.Entry("VALUE-A"), "C": vault.Entry("VALUE-C")}, PASSWORD)
+    one.side(True).push(yes=True)
+    two.interactive = False
+    with pytest.raises(SyncError, match="vault changed"):
+        two.side(True).pull(yes=True)
+    two.interactive = True
+    two.side(True).pull()
+    assert set(vault.unseal(other.read_bytes(), PASSWORD)) == {"A", "B", "C"}
+    assert b"VALUE" not in history(hub.path("me/ai-tools-config-private"))
+    assert b"age-encryption" not in history(hub.path("me/ai-tools-config"))
+
+
+def test_items_that_cannot_opt_in(one):
+    hook = ("hooks", "Stop", "0", "hooks", "0")
+    store = Store.open(one.machine)
+    for item in (
+        Item("claude", ".credentials.json", SyncClass.NEVER),
+        Item("claude", "x", SyncClass.ASK, locked=True),
+        Item("claude", "CLAUDE.md", SyncClass.SYNC),
+        Item("claude", "settings.json", SyncClass.ACCOUNT, key=hook),
+    ):
+        with pytest.raises(StoreError):
+            store.opt_in(item, "personal")
+    with pytest.raises(StoreError, match="role"):
+        store.opt_in(Item("claude", "x", SyncClass.ACCOUNT), "../x")
+
+
+# Archives.
+
+
+@pytest.fixture
+def alone(tmp_path) -> Box:
+    """A machine without any repository."""
+    box = Real(tmp_path / "alone", None)
+    box.settings(model="opus")
+    box.write(".claude/CLAUDE.md", f"See {box.home.as_posix()}/x\n")
+    server = {"command": "npx", "env": {"API_TOKEN": "FAKE-secret-value"}}
+    box.write(".claude.json", {"mcpServers": {"db": server}, "oauthAccount": {"id": "FAKE-id"}})
+    box.memory.mkdir(parents=True)
+    (box.memory / "MEMORY.md").write_text("FAKE-memory\n")
+    return box
+
+
+def contents(archive: bytes) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(archive)) as pack:
+        return b"\n".join(name.encode() + pack.read(name) for name in pack.namelist())
+
+
+def test_export_and_restore(alone, tmp_path):
+    archive = alone.side().export()
+    text = contents(archive)
+    hidden = [b"FAKE-secret-value", b"FAKE-id", b"FAKE-memory", alone.home.as_posix().encode()]
+    assert not [n for n in hidden if n in text]
+    assert "DB_API_TOKEN" in alone.text
+    manifest = json.loads(zipfile.ZipFile(io.BytesIO(archive)).read("manifest.json"))
+    assert manifest["os"] == "macos" and manifest["secrets"] == ["DB_API_TOKEN"]
+
+    new = Real(tmp_path / "new", None, "linux")
+    result = new.side().restore(archive, only=["claude/CLAUDE.md"])
+    assert new.read(".claude/CLAUDE.md") == f"See {new.home.as_posix()}/x\n"
+    assert not (new.home / ".claude/settings.json").exists() and not result.left
+    new.answers = {"hidden": ""}
+    result = new.side().restore(archive)
+    assert new.json(".claude/settings.json") == {"model": "opus"}
+    assert "DB_API_TOKEN" in str(result.left)
+    new.answers = {}
+    new.side().undo()
+    assert not (new.home / ".claude/settings.json").exists()
+
+
+def test_restore_asks_for_different_content(alone, tmp_path):
+    archive = alone.side().export()
+    new = Real(tmp_path / "new", None)
+    new.settings(model="mine")
+    new.write(".claude/CLAUDE.md", "mine\n")
+    new.interactive = False
+    new.side().restore(archive, yes=True)
+    assert new.read(".claude/CLAUDE.md") == "mine\n"
+    new.interactive, new.answers = True, {"  > ": "rr"}
+    new.questions.clear()
+    new.side().restore(archive)
+    assert new.json(".claude/settings.json")["model"] == "opus"
+    assert new.questions.count("  > ") == 1
+
+
+def test_archive_with_secrets(alone, tmp_path):
+    alone.answers = {"Generate": "n"}
+    archive = alone.side().export(with_secrets=True)
+    assert b"FAKE-secret-value" not in contents(archive)
+    new = Real(tmp_path / "new", None)
+    assert not new.side().restore(archive).left
+    assert new.json(".claude.json")["mcpServers"]["db"]["env"]["API_TOKEN"] == "FAKE-secret-value"
+
+
+def test_full_archive_is_encrypted(alone, tmp_path):
+    alone.answers = {"Generate": "n"}
+    archive = alone.side().export(full=True, with_secrets=True)
+    assert archive.startswith(b"age-encryption.org/")
+    assert MEMORY in alone.text
+    new = Real(tmp_path / "new", None)
+    result = new.side().restore(archive)
+    assert not result.left
+    assert (new.memory / "MEMORY.md").read_text() == "FAKE-memory\n"
+    assert new.read(".claude/CLAUDE.md") == f"See {new.home.as_posix()}/x\n"
+    assert "oauthAccount" not in new.json(".claude.json")
+    new.answers = {"hidden": "a wrong password"}
+    with pytest.raises(ArchiveError, match="password"):
+        new.side().restore(archive)
+    alone.interactive = False
+    with pytest.raises(Stopped):
+        alone.side().export(full=True)
+
+
+def changed(archive: bytes, change) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(archive)) as pack:
+        files = {n: pack.read(n) for n in pack.namelist()}
+    change(files)
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as pack:
+        for name, content in files.items():
+            pack.writestr(name, content)
+    return output.getvalue()
+
+
+def test_changed_archives_stop(alone, tmp_path):
+    archive = alone.side().export()
+    claude = "portable/base/claude/CLAUDE.md"
+    cases = {
+        "checksum": lambda f: f.update({claude: b"evil"}),
+        "not valid": lambda f: f.update({"portable/../../evil": b"x"}),
+        "manifest": lambda f: f.update({"portable/base/claude/new.md": b"x"}),
+        "not an aisync archive": lambda f: f.pop("manifest.json"),
+    }
+    new = Real(tmp_path / "new", None)
+    for text, change in cases.items():
+        with pytest.raises(ArchiveError, match=text) as error:
+            new.side().restore(changed(archive, change), yes=True)
+        assert text != "not valid" or "portable/../../evil" in str(error.value)
+    for content in (b"", b"PK\x03\x04junk", archive[:200]):
+        with pytest.raises(ArchiveError):
+            unpack(content)
+    assert not (new.home / ".claude").exists()
+
+
+def test_cli_export_does_not_replace_a_file(alone, monkeypatch, tmp_path, capsys):
+    from aisync.machine import Machine
+
+    monkeypatch.setattr(Machine, "current", lambda: alone.machine)
+    file = tmp_path / "x.zip"
+    file.write_text("mine")
+    assert cli.main(["export", str(file)]) == 2
+    assert file.read_text() == "mine"
+    for command in (["init"], ["opt-in", MEMORY, "--role", "x"]):
+        assert cli.main(command) == 2
+        assert "terminal" in capsys.readouterr().err
+    assert cli.main(["role", "personal"]) == 0
+    assert cli.main(["status"]) == 0
+    assert "No repository is connected" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs file modes")
+def test_archive_file_is_private(alone, monkeypatch, tmp_path):
+    from aisync.machine import Machine
+
+    monkeypatch.setattr(Machine, "current", lambda: alone.machine)
+    monkeypatch.setattr(cli.Engine, "export", lambda self, **options: b"x")
+    assert cli.main(["export", str(tmp_path / "a.zip")]) == 0
+    assert (tmp_path / "a.zip").stat().st_mode & 0o077 == 0
+
+
+def test_connection_record(one):
+    store = Store.open(one.machine)
+    assert isinstance(store.connections["portable"], Connection)
+    assert "me/ai-tools-config" not in (store.portable / "aisync.toml").read_text("utf-8")

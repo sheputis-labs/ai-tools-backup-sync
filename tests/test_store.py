@@ -67,5 +67,5 @@ def test_newer_format_and_broken_files_stop(mac):
 
 def test_profile_round_trip(tmp_path):
     profile = Profile("m1", "linux", ("work",), {"claude": "2.1.0"}, ("git", "jq"))
-    profile.save(tmp_path)
+    (tmp_path / "m1.toml").write_bytes(profile.text())
     assert Profile.load(tmp_path / "m1.toml") == profile

@@ -28,6 +28,7 @@ class Item:
     systems: tuple[str, ...] = ()  # only these operating systems get the item
     locked: bool = False  # can hold credentials, so the class cannot change
     error: str = ""  # the file does not parse
+    private: bool = False  # the user opted in, so it goes to the private repository
 
     @property
     def file(self) -> str:

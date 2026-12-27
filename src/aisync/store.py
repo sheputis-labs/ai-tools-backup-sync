@@ -6,9 +6,10 @@ this machine. A decision goes to the portable file only if its content is safe t
 """
 
 import hashlib
+import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import tomlkit
@@ -50,6 +51,16 @@ class Choice:
     cls: SyncClass
     role: str = ""
     systems: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Connection:
+    """The repository that this machine uses. Without an account, it is read-only."""
+
+    url: str
+    account: str = ""
+    id: int = 0
+    name: str = ""
 
 
 @dataclass
@@ -141,6 +152,8 @@ class Store:
     folder: Path
     shared: Rules = field(default_factory=Rules)
     local: Rules = field(default_factory=Rules)
+    opted: Rules = field(default_factory=Rules)  # rules in the private repository
+    connections: dict[str, Connection] = field(default_factory=dict)
     machine_id: str = ""
     markers: list[str] = field(default_factory=list)
 
@@ -155,29 +168,41 @@ class Store:
     @classmethod
     def open(cls, machine: Machine) -> "Store":
         store = cls(state_folder(machine))
-        shared = _read(store.portable / "aisync.toml")
-        if shared.get("format", FORMAT) > FORMAT:
-            raise StoreError("the repository needs a newer version of aisync")
+        shared, opted = (_read(f / "aisync.toml") for f in (store.portable, store.private))
+        _check_format(shared)
+        _check_format(opted)
         local = _read(store.folder / "machine.toml")
         store.shared, store.local = Rules.read(shared), Rules.read(local)
+        store.opted = Rules.read(opted)
+        try:
+            tables = local.get("connection", {}).items()
+            store.connections = {kind: Connection(**c) for kind, c in tables}
+        except TypeError:
+            raise StoreError("machine.toml has a connection that is not valid") from None
         store.machine_id = local.get("id", "")
         store.markers = list(local.get("markers", []))
         return store
 
     def save(self) -> None:
-        write_private(self.portable / "aisync.toml", self.shared_text())
+        write_private(self.portable / "aisync.toml", self.rules_text(self.shared))
+        if self.opted != Rules() or self.private.is_dir():
+            write_private(self.private / "aisync.toml", self.rules_text(self.opted, "private"))
+        filled = {kind: _filled(c) for kind, c in self.connections.items()}
+        connections = {"connection": filled}
         head = {"id": self.machine_id, "markers": self.markers}
-        _write(self.folder / "machine.toml", head | self.local.tables())
+        _write(
+            self.folder / "machine.toml",
+            head | self.local.tables() | connections,
+        )
 
-    def merge_shared(self, base: bytes, remote: bytes) -> None:
-        """Join the shared rules with those of the repository. A new local answer wins."""
+    @staticmethod
+    def join(here: Rules, base: bytes, remote: bytes) -> Rules:
+        """Join the rules of this machine with those of a repository. A new answer here wins."""
         texts = (_parse(base, "the last rules"), _parse(remote, "aisync.toml in the repository"))
-        if texts[1].get("format", FORMAT) > FORMAT:
-            raise StoreError("the repository needs a newer version of aisync")
+        _check_format(texts[1])
         old, there = (Rules.read(t).keyed() for t in texts)
-        here = self.shared.keyed()
         result = {}
-        for table, rows in here.items():
+        for table, rows in here.keyed().items():
             merged = {}
             for name in dict.fromkeys((*there[table], *rows)):
                 local, before = rows.get(name), old[table].get(name)
@@ -185,10 +210,11 @@ class Store:
                 if row is not None:
                     merged[name] = row
             result[table] = merged
-        self.shared = Rules.from_keyed(result)
+        return Rules.from_keyed(result)
 
-    def shared_text(self) -> bytes:
-        return _dump({"format": FORMAT} | self.shared.tables())
+    @staticmethod
+    def rules_text(rules: Rules, kind: str = "portable") -> bytes:
+        return _dump({"format": FORMAT, "kind": kind} | rules.tables())
 
     def variables(self) -> dict[str, str]:
         """The value of this machine wins over the shared default."""
@@ -227,16 +253,45 @@ class Store:
     ) -> None:
         if item.locked:
             raise StoreError("this item can hold credentials, so its class cannot change")
-        if role and role not in (*self.shared.roles, *self.local.roles):
+        if role and role not in (*self.shared.roles, *self.local.roles, *self.opted.roles):
             raise StoreError(f"unknown role: {role}")
-        for rules in (self.shared, self.local):
-            rules.choices = [c for c in rules.choices if (c.item, c.key) != (item.file, item.key)]
+        self._forget(item)
         rules = self.local if cls in LOCAL_CLASSES else self.shared
         rules.choices.append(Choice(item.file, item.key, cls, role, systems))
 
+    def _forget(self, item: Item) -> None:
+        for rules in (self.shared, self.local, self.opted):
+            rules.choices = [c for c in rules.choices if (c.item, c.key) != (item.file, item.key)]
+
+    def add_role(self, role: str) -> None:
+        """This machine gets the items of the role."""
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", role):
+            raise StoreError("a role needs lowercase letters, digits, and hyphens")
+        if role not in self.local.roles:
+            self.local.roles.append(role)
+
+    def opt_in(self, item: Item, role: str) -> None:
+        """Send one account item to the private repository, for machines with the role."""
+        if item.locked or item.cls is SyncClass.NEVER:
+            raise StoreError("this item can hold credentials or state, so it never syncs")
+        if item.cls is SyncClass.SYNC and not item.private:
+            raise StoreError("this item syncs already")
+        if item.key[:1] == ("hooks",):
+            raise StoreError("one hook has no fixed name, so it cannot be opted in")
+        self.add_role(role)
+        if role not in self.opted.roles:
+            self.opted.roles.append(role)
+        self._forget(item)
+        self.opted.choices.append(Choice(item.file, item.key, SyncClass.SYNC, role))
+
     def apply(self, items: list[Item]) -> list[Item]:
         """Put the choices of the user on the inventory. A local choice wins."""
-        choices = {(c.item, c.key): c for rules in (self.shared, self.local) for c in rules.choices}
+        choices = {
+            (c.item, c.key): c
+            for rules in (self.shared, self.opted, self.local)
+            for c in rules.choices
+        }
+        opted = {(c.item, c.key) for c in self.opted.choices}
         result = []
         for item in items:
             choice = choices.get((item.file, item.key))
@@ -247,6 +302,7 @@ class Store:
                     role=choice.role,
                     systems=choice.systems,
                     note="your choice",
+                    private=(item.file, item.key) in opted and choice.cls is SyncClass.SYNC,
                 )
             result.append(item)
         return result
@@ -274,6 +330,22 @@ def _parse(content: bytes, name: str) -> dict:
         return tomllib.loads(content.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         raise StoreError(f"{name} is not valid TOML") from None
+
+
+def _check_format(data: Mapping) -> None:
+    if data.get("format", FORMAT) > FORMAT:
+        raise StoreError(
+            "the repository needs a newer version of aisync. "
+            "Run: uv tool upgrade ai-tools-backup-sync"
+        )
+
+
+def rules_kind(content: bytes) -> str:
+    return str(_parse(content, "aisync.toml in the repository").get("kind", "portable"))
+
+
+def _filled(connection: Connection) -> dict:
+    return {k: v for k, v in asdict(connection).items() if v}
 
 
 def _dump(tables: Mapping) -> bytes:
@@ -308,12 +380,13 @@ class Profile:
         except KeyError as error:
             raise StoreError(f"{file.name} has no value for {error}") from None
 
-    def save(self, folder: Path) -> None:
-        tables = {
-            "id": self.id,
-            "os": self.os,
-            "roles": list(self.roles),
-            "programs": list(self.programs),
-            "tools": dict(self.tools),
-        }
-        _write(folder / f"{self.id}.toml", tables)
+    def text(self) -> bytes:
+        return _dump(
+            {
+                "id": self.id,
+                "os": self.os,
+                "roles": list(self.roles),
+                "programs": list(self.programs),
+                "tools": dict(self.tools),
+            }
+        )

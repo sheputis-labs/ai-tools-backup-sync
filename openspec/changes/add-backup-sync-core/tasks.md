@@ -64,11 +64,11 @@
 
 ## 8. Storage and archive
 
-- [ ] 8.1 Write `init` with account choice, repository creation, and pinned IDs
-- [ ] 8.2 Write the visibility check and the format version check
-- [ ] 8.3 Write the optional private repository and the opt-in for one item
-- [ ] 8.4 Test that the portable repository and its history hold no account item, machine value, or vault
-- [ ] 8.5 Write export and restore, with checksum and path checks, and the encrypted full archive
+- [x] 8.1 Write `init` with account choice, repository creation, and pinned IDs
+- [x] 8.2 Write the visibility check and the format version check
+- [x] 8.3 Write the optional private repository and the opt-in for one item
+- [x] 8.4 Test that the portable repository and its history hold no account item, machine value, or vault
+- [x] 8.5 Write export and restore, with checksum and path checks, and the encrypted full archive
 
 ## 9. Skills, plugins, and styling
 

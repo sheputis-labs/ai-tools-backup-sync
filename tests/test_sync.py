@@ -15,7 +15,7 @@ from aisync.machine import Machine
 from aisync.model import Item, SyncClass
 from aisync.repository import BehindError, Repository, RepositoryError
 from aisync.secretstore import SecretStore
-from aisync.store import Store
+from aisync.store import Store, StoreError
 from aisync.sync import Engine, Stopped, SyncError
 
 
@@ -40,7 +40,7 @@ class Box:
             self.answer,
             lambda prompt: self.answers.get("hidden", ""),
             self.said.append,
-            lambda: None,
+            lambda writing: None,
             self.scan,
         )
 
@@ -498,8 +498,8 @@ def test_push_stops_without_a_scan_or_a_private_check(pair, origin):
     with pytest.raises(SyncError, match="secret scan"):
         one.push()
     engine = one.engine()
-    engine.guard = sync.no_push
-    with pytest.raises(SyncError, match="private"):
+    engine.guard = None
+    with pytest.raises(StoreError, match="private"):
         engine.push()
     assert history(origin) == before
 
