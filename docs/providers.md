@@ -46,7 +46,7 @@ This applies to all three tools.
 - Content that can run code needs your approval in a terminal, and `--yes` does not count. Examples are hooks, the status line, MCP servers, skills, mods, permission rules, and environment values. The question shows the complete change, with the real folders in place of the variables. The approval counts for the last version only, so an older version needs a new one.
 - A change that removes a limit needs your approval too, each time. Examples are the removal of a `deny` rule or a hook, another permission mode, a change of the sandbox, a self-made plugin that goes away, a plugin with hooks that is turned off, and a plugin that is turned on again.
 - A push checks all items before it sends them. If an item has a problem, the push leaves it out, continues with the others, and ends with an exit code that is not zero. Without a terminal, an open warning also stops its item. A warning about an older tool on another machine does not.
-- If a tool is not on this machine, its items do not arrive. The pull says so in one line. If you do not accept a script, a setting that needs the script does not arrive either.
+- If Herdr is not on this machine, its items do not arrive. The items of Claude Code arrive also without it. The pull says so in one line. If you do not accept a script, a setting that needs the script does not arrive either. A permission rule arrives, because it can be a limit.
 - A pull names problems of the new content on this machine: folders and programs that do not exist here, commands of another system, and keys that this system does not get.
 - Before each write, the tool keeps a copy of the old file. `aisync undo` brings back the files of the last pull. The tool keeps 20 snapshots.
 - A snapshot holds the live files, so it can hold secrets. Only your user can read it.
@@ -178,7 +178,7 @@ This applies to all three tools.
 - `aisync secrets forget NAME` removes a stored value from this machine, for example a value that is no secret. It first names the items that hold the value, because the next push can send them as plain text.
 - `aisync secrets fill` asks for the values that are still missing, also after a restore from an archive.
 - `aisync secrets backup` writes an encrypted vault for your private repository. Your Master Password opens it, and nobody can recover that password. The public `age` program opens the vault too.
-- `aisync secrets new-vault` replaces a vault whose password is lost. The new vault holds the values of this machine.
+- `aisync secrets new-vault` replaces a vault whose password is lost. The new vault holds the values of this machine, and the next push replaces the one in the repository.
 - Sign-in credentials never go to the repository or the vault.
 
 ## Claude Code

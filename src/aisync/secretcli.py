@@ -21,6 +21,7 @@ from .terminal import NoTerminal
 from .vault import Entry, Vault, VaultError
 
 Ask = Callable[[str], str]
+NEW_VAULT = "new-vault"  # this machine replaces the vault of the repository at the next push
 WANTED = "wanted-secrets.json"  # names and places, never values
 
 
@@ -86,9 +87,10 @@ def show(store: Store, secrets: SecretStore, say=print) -> int:
 
 
 def holders(machine: Machine, store: Store, value: str) -> list[str]:
-    """The items that a push sends and that hold this value."""
+    """The items that a push sends and that hold this value. Items of one machine go to the
+    private repository."""
     items = [i for group in collect(machine).values() for i in store.apply(group or [])]
-    sent = (i for i in items if i.cls is SyncClass.SYNC and not i.error)
+    sent = (i for i in items if i.cls in (SyncClass.SYNC, SyncClass.MACHINE) and not i.error)
     return [i.place for i in sent if any(value in p.text for p in pieces(machine, i))]
 
 
@@ -205,6 +207,8 @@ def backup(
     if new == vault:
         say("The vault is current.")
         return True
+    if fresh:
+        write_private(store.folder / NEW_VAULT, b"")
     vaults.save(file, new, password)
     say(f"The vault holds {len(new)} secrets: {file}")
     if "private" not in store.connections:

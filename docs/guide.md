@@ -17,7 +17,7 @@ Each item of your configuration has a class:
 | Class | What happens |
 |---|---|
 | `sync` | It goes to the repository and to your other machines. |
-| `machine` | It is true for this machine only, for example an address on this machine. It stays here. |
+| `machine` | It is true for this machine only, for example an address on this machine. No other machine gets it. If you have a second, private repository, a push sends it there as a backup. |
 | `account` | It belongs to an account, an employer, or a client. It stays here. |
 | `ask` | The tool does not know it. It stays here until you decide. |
 | `reinstall` | Another program installs it. |
@@ -73,7 +73,7 @@ The plugin for Claude Code shows one line at the start of a session if items wai
 
 ## Your next machine
 
-1. Install Claude Code or Herdr first, if you use them there. The tool leaves out the items of a tool that is not on the machine.
+1. Install Herdr first, if you use it there. The tool leaves out the items of Herdr if it is not on the machine. The items of Claude Code arrive also before you install it.
 2. Get your configuration:
 
    ```
@@ -130,6 +130,7 @@ The tool joins changes by key and by line. If both machines changed the same pla
 | `r` | The version of the repository replaces it. |
 | `e` | An editor opens with both versions. |
 | `s` | Nothing changes, and the next pull asks again. |
+| `b` | Both texts stay in your file, one after the other. The tool offers this only for an instruction file that is new on both machines. |
 
 `ll` and `rr` give the same answer for all conflicts that remain. Your files never get conflict marks.
 
@@ -166,6 +167,8 @@ aisync secrets new-vault
 aisync push
 ```
 
+If the push says that the repository has newer changes, run `aisync pull` first. The new vault then replaces the one in the repository, so nobody needs the lost password.
+
 A value that no machine has any more is lost. Create a new one at the service that gave it to you.
 
 ### Somebody knows the Master Password
@@ -179,14 +182,14 @@ A value that no machine has any more is lost. Create a new one at the service th
 A secret that reached GitHub is not secret any more, also in a private repository. Do the steps in this order:
 
 1. Replace the secret at the service that gave it to you. This is the only step that makes you safe.
-2. Put the new value into your configuration, and run `aisync check`. If the tool does not find the value, put it into the `env` table of the item, or keep the item on this machine with `aisync classify ITEM machine`.
-3. Run `aisync push`. The new version of the repository then has no secret.
+2. Put the new value into your configuration, and run `aisync check`. If the tool does not find the value, put it into the `env` table of the item, or keep the item on this machine with `aisync classify ITEM account`. Do not use the class `machine` for this, because a push sends such an item to your second private repository.
+3. Run `aisync push`. If you used the class `account`, the push asks if it can delete the old copy. Answer `y`. The new version of the repository then has no secret.
 4. The git history still holds the old value. To remove it, start again with a new repository:
 
    1. On each machine, run `aisync remove --keep-files`. Your configuration stays, but the tool forgets its decisions and the stored secrets.
    2. Delete the repository on GitHub.
-   3. On one machine, run `aisync init`, `aisync resolve`, and `aisync push`.
-   4. On each other machine, run `aisync init` and `aisync pull`.
+   3. On one machine, set the class of step 2 again, because the tool forgot it: `aisync classify ITEM account`. Then run `aisync init`, `aisync resolve`, and `aisync push`.
+   4. Each other machine still has the old value in its files. Run `aisync init` and `aisync pull` there. If the pull shows a conflict for this item, take the version of the repository with `r`. If the item stays local, change the value by hand.
 
 ## Without GitHub
 

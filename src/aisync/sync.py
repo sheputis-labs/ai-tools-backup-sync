@@ -622,6 +622,7 @@ class Engine:
         self._programs(view, target, wanted)
         self._company(view, target, [*wanted, *(u for u in clashes if u in selected)])
         if dry_run:
+            self._say_absent(result)
             return result, base
         if wanted or conflicts:
             self._confirm("Apply this plan?", yes)
@@ -698,6 +699,10 @@ class Engine:
         if here is None or here == before:
             return there
         if there in (before, here, None):
+            return here
+        if (self.store.folder / secretcli.NEW_VAULT).exists():
+            # The password of the other vault is lost, so nobody can join the two.
+            self.say("The new vault of this machine replaces the one in the repository.")
             return here
         if not self.interactive:
             raise SyncError("the vault changed on two machines. Pull in a terminal")
@@ -920,13 +925,15 @@ class Engine:
 
     def _no_script(self, view: View, target: State, unit: Address, result: Result) -> str:
         """A setting for a script that the user did not take gives an error in each session."""
-        if not unit[1] or target.get(unit) is MISSING:
+        # A permission rule works without the script, and a missing one can remove a limit.
+        if unit[1][:1] in ((), ("permissions",)) or target.get(unit) is MISSING:
             return ""
         text = rendered(target, unit, view.values)
         for file, key in result.left:
             tool, _, path = file.partition("/")
             place = locate(self.machine, Item(tool, path, SyncClass.SYNC))
-            if not key and not os.path.lexists(place) and re.search(rf"/{re.escape(path)}\b", text):
+            name = re.escape(path.removeprefix("~/"))
+            if not key and not os.path.lexists(place) and re.search(rf"/{name}\b", text):
                 return f"needs {file}, which is not on this machine"
         return ""
 
@@ -1250,11 +1257,14 @@ class Engine:
             for name in sorted(n for n in names if available and n.lower() not in available):
                 yield f"the font {name}, which is not installed"
 
-    def _report(self, result: Result) -> None:
-        self.say(f"{counted(len(result.written), 'change')} written.")
+    def _say_absent(self, result: Result) -> None:
         for tool, number in result.absent.items():
             count = counted(number, "item")
             self.say(f"{TOOLS[tool][0]} is not on this machine, so {count} did not arrive.")
+
+    def _report(self, result: Result) -> None:
+        self.say(f"{counted(len(result.written), 'change')} written.")
+        self._say_absent(result)
         if any(k[:1] == ("enabledPlugins",) for _, k in result.written):
             self.say("Claude Code gets the new plugins at its next start.")
         area = extensions.unit("")[0]
@@ -1398,6 +1408,8 @@ class Engine:
             write_private(self.folder / RULES, tree[RULES])
             if VAULT in extras:
                 write_private(self.folder / VAULT, extras[VAULT])
+        if VAULT in extras:
+            (self.store.folder / secretcli.NEW_VAULT).unlink(missing_ok=True)
         base = view.merged.state
         for address in (*view.merged.incoming, *(c.address for c in view.merged.conflicts)):
             base.take(view.base, address)
@@ -1571,6 +1583,7 @@ _LOCAL = {ACCOUNT, "stays local on this machine", IN_PRIVATE}
 _QUIET = {
     ACCOUNT,
     IN_PRIVATE,
+    NO_FOLDER,
     "stays local on this machine",
     "never syncs from this machine",
     "is installed by its own program",

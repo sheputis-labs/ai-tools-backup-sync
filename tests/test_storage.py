@@ -660,6 +660,36 @@ def test_the_first_pull_uses_the_vault(one, two, hub):
     assert two.json(".claude.json")["mcpServers"]["db"] == SERVER
 
 
+def test_a_new_vault_when_the_repository_has_a_newer_one(one, two, hub):
+    """The password is lost, so the pull must not ask for it."""
+    from aisync import secretcli, vault
+
+    one.init("private")
+    two.init("private")
+    two.side(True).push(yes=True)
+    file = secretcli.vault_file(Store.open(one.machine))
+    vault.save(file, {"A": vault.Entry("VALUE-A")}, PASSWORD + "lost")
+    one.side(True).pull()
+    one.side(True).push(yes=True)
+
+    store, values = Store.open(two.machine), {"A": "VALUE-A", "B": "VALUE-B"}
+    answers = iter([PASSWORD, PASSWORD])
+    confirm = iter(["y", "n"])
+    options = {"say": two.said.append, "fresh": True}
+    assert secretcli.backup(
+        store, values, {}, lambda _: next(answers), lambda _: next(confirm), **options
+    )
+    with pytest.raises(BehindError):
+        two.side(True).push(yes=True)
+    two.interactive = False
+    two.side(True).pull(yes=True)
+    assert "replaces the one in the repository" in two.text
+    two.side(True).push(yes=True)
+    one.side(True).pull()
+    assert set(vault.unseal(file.read_bytes(), PASSWORD)) == {"A", "B"}
+    assert not (store.folder / secretcli.NEW_VAULT).exists()
+
+
 def test_fill_after_a_restore(alone, tmp_path):
     from aisync import secretcli
 
