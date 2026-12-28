@@ -58,6 +58,26 @@ The system SHALL spread a deletion only if the last synced version holds the ite
 - **WHEN** another machine renames a skill only in case, this Mac changed the skill, and the user keeps the local version
 - **THEN** the local name and content stay after one pull, and the next push leaves only the local name in the repository
 
+#### Scenario: Name in another case with a change on the other machine
+- **WHEN** this Mac renames a skill only in case, another machine changed the skill, and the user takes the version of the repository
+- **THEN** the skill has the content and the name of the repository after one pull, and the other files of the skill stay
+
+#### Scenario: Two machines change the case of a name
+- **WHEN** one machine renames `rules/Tool.md` to `rules/tool.md`, another one renames it to `rules/TOOL.md`, and both sync
+- **THEN** both machines and the repository have the file under the name of the last push
+
+#### Scenario: New name in another case that cannot leave
+- **WHEN** this machine renames an item only in case, and a finding stops the item under its new name
+- **THEN** the push deletes nothing, and the repository keeps the item under its old name
+
+#### Scenario: Two names of one folder in the repository
+- **WHEN** the repository gets a second name of a folder that differs only in case, and a Mac or a Windows computer pulls
+- **THEN** each file that this computer synced before stays there, in the folder with the first name
+
+#### Scenario: Renamed folder with one file that cannot leave
+- **WHEN** this machine renames a folder only in case, and one file of the folder cannot leave
+- **THEN** all files of the folder stay in the repository under the old name, and the other changes of the push leave
+
 #### Scenario: Two names that differ in case
 - **WHEN** the repository holds `rules/Style.md` and `rules/style.md`, and a Mac pulls
 - **THEN** the pull writes one of them and names the other one, and no push from this Mac deletes or replaces one of the two

@@ -11,10 +11,11 @@ import tempfile
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher, get_close_matches
 from functools import cached_property, partial
-from itertools import islice, pairwise, product
+from itertools import islice, pairwise, product, takewhile
 from typing import Any
 
 from .content import Piece
@@ -22,7 +23,7 @@ from .documents import DocumentError, numbers, parse, strings
 from .model import Item
 from .portable import RoundTripError, line_feeds, same
 from .state import Address, Blob, State
-from .variables import PREFIX, Variables, map_strings
+from .variables import PREFIX, MissingVariables, Variables, map_strings
 
 SHORTEST_ANYWHERE = 8  # a shorter value is replaced only at its own place
 SHORTEST_WORD = 4  # in a new line of a text that held the secret, a shorter one is a plain word
@@ -47,7 +48,7 @@ _PLAIN_WORD = re.compile(
     r"true|false|yes|no|on|off|enabled|disabled|none|null|never|always|auto|default|latest", re.I
 )
 _PASSWORD_NAME = re.compile(
-    r"(?:(?<!s)pin|(?<!by)(?<!com)pass|pwd|passw(?:or)?d|passphrase)[_-]?\d*$", re.I
+    r"(?:(?<!(?<![a-z])s)pin|(?<!by)(?<!com)pass|pwd|passw(?:or)?d|passphrase)[_-]?\d*$", re.I
 )
 _ONE_KEY = (
     r"(?:\S|f\d{1,2}|space|enter|return|tab|esc|escape|(?:arrow[ _-]?)?(?:up|down|left|right)|home"
@@ -82,6 +83,7 @@ _COUNT = re.compile(
     re.I,
 )
 _LIMIT = re.compile(r"(?:max|min)[_-]", re.I)
+_ONE_TIME = re.compile(r"(?:^|[_-])one[_-]?time[_-]?pass$", re.I)
 _RANDOM = re.compile(r"(?<![a-z\d])(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{12,}", re.I)
 _CHORD = re.compile(
     r"(?:(?:ctrl|control|alt|opt|option|cmd|command|super|meta|shift|hyper|prefix|leader|win|mod"
@@ -100,6 +102,8 @@ _REFERENCE = re.compile(r"\$(?:\{[^}]*\}|\w+)|%\w+%|\$env:\w+")
 # In the place of a secret, `pa$word` is a password, and only a complete word is a variable.
 _ONE_VARIABLE = r"(?:\$\{[A-Za-z_][\w:.-]*\}|\$(?:env:)?[A-Z_][A-Z\d_]*|%[A-Z_][A-Z\d_]*%)"
 _VARIABLE = re.compile(rf"(?<![\w$%]){_ONE_VARIABLE}+(?![\w$%])")
+_PART = re.compile(rf"\$\{{aisync:[^}}]*\}}|{_ONE_VARIABLE}|\w+|[^\w\s]")
+_VARIABLE_PART = re.compile(rf"(?!\$\{{aisync:){_ONE_VARIABLE}").fullmatch
 _SCHEME = re.compile(r"((?:Bearer|Basic|Token)\s+)(\S.*)", re.I | re.S)
 _ARGUMENT = re.compile(
     r"--?[\w-]*(?:token|secret|password|passwd|api-?key|apikey|auth)[\w-]*(?:=|\s+)"
@@ -244,6 +248,7 @@ def _secret_number(piece: Piece) -> bool:
         return _in_option(replace(piece, text=digits))
     name = _split(piece.key[-1])
     count = _COUNT.search(name) if name.lower().endswith("pass") else _LIMIT.match(name)
+    count = None if _ONE_TIME.search(name) else count
     if _PASSWORD_NAME.search(name) and not count:  # `one_time_password` is no time
         return len(digits) > 3
     if count or _COUNT.search(name):
@@ -474,6 +479,8 @@ class Lines:
 
     known: Mapping[str, str] = field(repr=False)
     elsewhere: dict[str, str] = field(repr=False, default_factory=dict)
+    # The same without the outer spaces: each old line, and its form for this text.
+    indented: dict[str, dict[str, str]] = field(repr=False, default_factory=dict)
     held: dict[str, None] = field(default_factory=dict)  # names, in a fixed order
 
     def add(self, text: str, *, whole: bool = True) -> None:
@@ -487,8 +494,18 @@ class Lines:
             if not whole and not _TOKEN_NAME.sub("", line).strip():
                 continue
             if names and all(len(self.known.get(n, "")) >= SHORTEST_WORD for n in names):
+                words = _TOKEN_NAME.sub("", line).strip()
                 for form in self._forms(line):
-                    self.elsewhere.setdefault(_live(form, self.known), form)
+                    live = _live(form, self.known)
+                    self.elsewhere.setdefault(live, form)
+                    if words:  # without them, a plain word on a line looks the same
+                        forms = self.indented.setdefault(live.strip(), {})
+                        forms.setdefault(line.strip(), form.strip())
+
+    def newer(self, base: State, remote: State) -> dict[str, str]:
+        """The lines that got only new names in the repository, and that are equal here."""
+        found = renamed_lines(base, remote).items()
+        return {a: b for a, b in found if _live(a, self.known) == _live(b, self.known)}
 
     def _forms(self, line: str) -> Iterator[str]:
         """The line, and the line with the names that earlier values got."""
@@ -503,9 +520,10 @@ class Lines:
     def _family(self, names: Iterable[str]) -> list[str]:
         """The names, and the names that their earlier values got, also in an earlier run."""
         names = list(dict.fromkeys(names))
-        stems = dict.fromkeys(_NUMBER.sub("", name) for name in names)
-        more = (n for stem in stems for n in self._families.get(stem, ()) if n not in names)
-        return [*names, *more]
+        # The name of a first value can also end in a number, for example `DB_1` and `DB_1_2`.
+        stems = dict.fromkeys(stem for name in names for stem in (name, first_name(name)))
+        more = (n for stem in stems for n in (stem, *self._families.get(stem, ())))
+        return list(dict.fromkeys([*names, *(n for n in more if n in self.known)]))
 
     @cached_property
     def _families(self) -> dict[str, list[str]]:
@@ -573,6 +591,8 @@ class Lines:
                     moved.setdefault(shown, []).append(line)
             if len(moved) * len(same.difference(second)) > MOST_PAIRS:
                 moved = {}
+        looks = _Looks(moved, set(values))
+        others = self._from_other_places(first)
         for number, line in enumerate(ours):
             found = forms.get(first[number], [])
             near = theirs[places[number]] if number in places else ""
@@ -581,17 +601,41 @@ class Lines:
             else:
                 # The line moved, or somebody copied it. A line with a secret comes first.
                 form = next(filter(needed, found), found[0] if found else "")
-            form = form or self.elsewhere.get(first[number], "")
+            form = form or others.get(number, "")
             if not form or self._only_now(line, form):
                 # If two secrets have one value, the names of the old line come first.
                 # The line that looks like this one says more than the one at its place.
-                if alike := get_close_matches(first[number], moved, 1) if moved else []:
-                    near = moved[alike[0]][0] if len(moved[alike[0]]) == 1 else near
+                if alike := looks.choose(first[number], _live(near, self.known)) if moved else "":
+                    near = moved[alike][0] if len(moved[alike]) == 1 else near
                 line = self._own_names(line, _names(near))
-                ours[number] = self._replace(line, [*self._words(near, held=False), *words])
+                line = self._replace(line, [*self._words(near, held=False), *words])
+                ours[number] = self._any_place(line, first[number])
             elif needed(form):
                 ours[number] = form
         return "\n".join(ours)
+
+    def _from_other_places(self, lines: list[str]) -> dict[int, str]:
+        """The form of each line that another text held, also with another indentation."""
+        result = {}
+        same = Counter(line.strip() for line in lines)
+        turns: Counter[str] = Counter()
+        for number, line in enumerate(lines):
+            text = line.strip()
+            forms = list(self.indented.get(text, {}).values())
+            if forms and len(forms) == same[text]:
+                # Two secrets can have one value here. Then the order of the lines tells which.
+                result[number] = line.replace(text, forms[turns[text]])
+            elif line in self.elsewhere:
+                result[number] = self.elsewhere[line]
+            turns[text] += 1
+        return result
+
+    def _any_place(self, line: str, live: str) -> str:
+        """The last try for a line that still has a plain value. `live` is the line as this
+        machine has it. A wrong name is better than a leak."""
+        form = next(iter(self.indented.get(live.strip(), {}).values()), "")
+        more = len(_names(form)) > len(_names(line))
+        return live.replace(live.strip(), form) if more else line
 
     def _own_names(self, line: str, names: list[str]) -> str:
         """The line with the names of the old line, where another name has the same value."""
@@ -638,11 +682,47 @@ class Lines:
         return line
 
 
+@dataclass
+class _Looks:
+    """Finds the old line with a secret that a new line looks like. Equal words say the most. If
+    two lines have as many, for example `server a` and `server b` for the new `server c`, the
+    line at the same place comes first, and a line that no other new line took."""
+
+    lines: Iterable[str]  # as they are on this machine
+    values: set[str] = field(repr=False)
+    used: set[str] = field(default_factory=set)
+
+    def choose(self, line: str, place: str) -> str:
+        """`place` is the old line at the same place."""
+        found = get_close_matches(line, self.lines, 9)
+        if len(found) > 1:
+            mine = self._parts(line)
+
+            def score(old: str) -> float:
+                words = SequenceMatcher(None, self._parts(old), mine, autojunk=False).ratio()
+                letters = SequenceMatcher(None, old, line).ratio()
+                # All this together counts less than one word of the line.
+                rest = letters + (old == place) - (old in self.used)
+                return words + rest / (2 * len(mine) or 1)
+
+            found.sort(key=score, reverse=True)
+        self.used |= set(found[:1])
+        return found[0] if found else ""
+
+    def _parts(self, line: str) -> list[str]:
+        """The words. A value of the secrets is the same in all lines, so it counts as one."""
+        for value in self.values:
+            line = line.replace(value, " \0 ")
+        return _PIECE.findall(line)
+
+
 def same_lines(new: str, old: str, known: Mapping[str, str]) -> str:
     return Lines(known).keep(new, old)
 
 
 _NUMBER = re.compile(r"_\d+$")
+_PIECE = re.compile(r"\w+|[^\w\s]")
+_HEADING = re.compile(r"\s*#{1,6}\s")
 _MIXED = re.compile(r"[^\W\d_].*\d|\d.*[^\W\d_]", re.DOTALL)
 
 
@@ -666,9 +746,26 @@ def replaced_names(old: str, new: str) -> set[str]:
     """Names of the secrets that a text lost. Another secret in the same place is no loss, and
     also not the name of a variable. If the text got no new word, the secret is only gone."""
     lost = Counter(_names(old)) - Counter(_names(new))
-    if not _new_words(old, new) or lost.total() <= (_variables(new) - _variables(old)).total():
+    if not lost or not _new_words(old, new):
         return set()
+    if lost.total() <= (_variables(new) - _variables(old)).total():
+        return _beside_variables(old, new) & set(lost)
     return set(lost)
+
+
+def _beside_variables(old: str, new: str) -> set[str]:
+    """Names of the secrets with a plain word in their place. The text got enough variables for
+    all secrets, but one can be at another place: `admin:<secret>` and `$USER:hunter2`."""
+    theirs, ours = _PART.findall(old), _PART.findall(new)
+    if len(theirs) * len(ours) > LONG * LONG:
+        return set()
+    result: set[str] = set()
+    for kind, i, j, k, m in SequenceMatcher(None, theirs, ours, autojunk=False).get_opcodes():
+        before, now = "".join(theirs[i:j]), "".join(ours[k:m])
+        lost = Counter(_names(before)) - Counter(_names(now))
+        if kind == "replace" and lost.total() > sum(map(bool, map(_VARIABLE_PART, ours[k:m]))):
+            result |= set(lost) if _new_words(before, now) else set()
+    return result
 
 
 def _variables(text: str) -> Counter[str]:
@@ -719,12 +816,28 @@ def plain_now(old: str, new: str) -> set[str]:
             if line not in emptied:
                 continue
             # The text can be in the next line now. Another new line says nothing.
-            open_ = emptied[line].rstrip().endswith((":", "="))
-            words = [n for n in now if open_ or _one_word(n)]
+            near = emptied[line]
+            if near.rstrip().endswith((":", "=")):
+                words = now
+            else:
+                words = [n for n in now if _one_word(n) and not _HEADING.match(n)]
+                words += [n for n in _below(near, ours) if left[n] and n not in words]
             result |= _lost(line, words, line if few else "\n".join(theirs[i:j]), few)
         rest = "\n".join(line for line in before if line not in emptied)
         result |= _lost(rest, now, rest if few else "\n".join(theirs[i:j]), few)
     return result
+
+
+def _indent(line: str) -> int:
+    line = line.expandtabs(4)
+    return len(line) - len(line.lstrip())
+
+
+def _below(line: str, lines: list[str]) -> list[str]:
+    """The lines that are indented below this line."""
+    start = lines.index(line) + 1
+    rest = takewhile(lambda n: not n.strip() or _indent(n) > _indent(line), lines[start:])
+    return [n for n in rest if n.strip()]
 
 
 def _lost(old: str, lines: list[str], block: str, few: bool) -> set[str]:
@@ -739,16 +852,32 @@ def _lost(old: str, lines: list[str], block: str, few: bool) -> set[str]:
 def same_but_secret(line: str, others: Iterable[str]) -> str:
     """The line that is equal, but has another word in the place of each secret."""
     parts = _TOKEN_NAME.split(line.strip())[::2]
-    if not 1 < len(parts) < 4 or len(line) > LONG or not re.search(r"\w", "".join(parts)):
+    if len(parts) < 2 or len(line) > LONG or not re.search(r"\w", "".join(parts)):
         return ""
-    form = re.compile(r"\S+".join(map(re.escape, parts)))
     start, end = parts[0], parts[-1]
     for other in others:
         text = other.strip()
         near = text.startswith(start) and text.endswith(end) and len(text) <= LONG
-        if near and form.fullmatch(text):
+        if near and all(part in text for part in parts) and _has_parts(text, parts):
             return other
     return ""
+
+
+def _has_parts(text: str, parts: list[str]) -> bool:
+    """True if the text is these parts, with one other word between each two of them. It takes
+    one step for each character and part, also for a line with hundreds of commas."""
+    if len(parts) == 2:
+        return len(text[len(parts[0]) : len(text) - len(parts[1])].split(None, 1)) == 1
+    ends = {len(parts[0])}
+    for part in parts[1:]:
+        found, word = set(), False  # `word`: a word goes from an earlier end up to this place
+        for place in range(min(ends, default=len(text)), len(text) + 1):
+            if word and text.startswith(part, place):
+                found.add(place + len(part))
+            if place < len(text):
+                word = (word or place in ends) and not text[place].isspace()
+        ends = found
+    return len(text) in ends
 
 
 def earlier_texts(text: str, gone: Iterable[str]) -> list[str]:
@@ -792,6 +921,8 @@ def unique_names(
     in_use: Iterable[str] = (),
     before: Mapping[tuple[str, tuple[str, ...]], str] = {},
     foreign: Callable[[Secret, str], bool] = lambda secret, name: False,
+    renamed: Mapping[str, str] = {},
+    there: Mapping[tuple[str, tuple[str, ...]], str] = {},
 ) -> tuple[list[Secret], dict[str, str]]:
     """The same value gets one name. Different values never share a name.
 
@@ -800,7 +931,8 @@ def unique_names(
     name that it had `before`. If the old value is still in use, this counts only for a name that
     comes from this place, and the old value gets another name. The second result holds the old
     and the new name of such a value. `foreign` tells if the repository has a name at other places
-    only. Then another machine knows another value for it.
+    only. Then another machine knows another value for it. `renamed` holds the names that another
+    machine already gave to earlier values. `there` holds places whose name is sure.
     """
     by_value = {value: name for name, value in known.items()}
     names, earlier, changed = set(in_use), {}, set()
@@ -823,14 +955,20 @@ def unique_names(
             by_value[secret.value] = name
         elif name == secret.name and old is not None:
             changed.add(name)
-            earlier[name] = free(secret, name, {*names, *known})
+            new = renamed.get(name, name)
+            taken = new == name or new in names or new in known
+            earlier[name] = free(secret, name, {*names, *known}) if taken else new
             names.add(earlier[name])
             by_value |= {secret.value: name, old: earlier[name]}
     result = []
     for secret in found:
+        place = (secret.item.file, secret.key)
         # Two secrets can have one value here, and different values on another machine.
         same = known.get(secret.name) == secret.value and secret.name not in changed
         name = secret.name if same else by_value.get(secret.value)
+        if place in there:
+            name = there[place]
+            names.add(name)
         if name is None:
             name = free(secret, secret.name, names)
             names.add(name)
@@ -890,6 +1028,8 @@ class Other:
     base: State = field(default_factory=State)
     names: set[str] = field(default_factory=set)  # in both repositories
     remote: State = field(default_factory=State)  # the repository of the items in the scan
+    # The old and the new names of values here whose name another machine took.
+    freed: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -953,7 +1093,7 @@ def scan_items(
             here = len(value) >= SHORTEST_ANYWHERE and any(value in text for text in texts)
             if here and not piece.number and not accepted(item, value):
                 found.append(Secret(secret_name(piece.key), item, piece.key, value, source))
-    secrets = _named(result, found, groups, known.values, base, other)
+    secrets = _named(result, found, groups, variables, known.values, base, other)
     _capture(result, groups, variables, known, secrets)
     for piece in (p for _, pieces in groups for p in pieces if p.raw):
         for value in (v for v in stored if v in piece.text):
@@ -979,7 +1119,7 @@ def scan_items(
         else:
             result.in_text.append((piece, line, rule, value))
     if more:
-        secrets = _named(result, found, groups, known.values, base, other)
+        secrets = _named(result, found, groups, variables, known.values, base, other)
         _capture(result, groups, variables, known, secrets)
     return result
 
@@ -1041,15 +1181,26 @@ def _at_known_places(
 
 
 def _named(
-    result: Scan, found: list[Secret], groups, known: Mapping[str, str], base: State, other: Other
+    result: Scan,
+    found: list[Secret],
+    groups,
+    variables: Variables,
+    known: Mapping[str, str],
+    base: State,
+    other: Other,
 ) -> list[Secret]:
     here: dict[tuple[str, tuple[str, ...]], list[str]] = {}
-    before = {}
+    before, there = {}, {}
     for secret in found:
         place = (secret.item.file, secret.key)
         here.setdefault(place, []).append(secret.value)
         if name := _whole(_before(secret.item, base).get(secret.key, "")):
             before[place] = name
+        # The value had this name until another machine took it. If that machine has the same
+        # item, the name is right here.
+        name = _whole(_before(secret.item, other.remote).get(secret.key, ""))
+        if name in other.freed and known.get(other.freed[name]) == secret.value:
+            there[place] = name
     values = {secret.value for secret in found}
     # A text can move to another file, so each file of the last sync counts.
     files = (blob.text or "" for state in (base, other.base) for blob in state.files.values())
@@ -1058,7 +1209,8 @@ def _named(
     for text in (text for state in (base, other.base) for text in texts_of(state)):
         for line in text.split("\n") if PREFIX in text else ():
             if (names := needed(line)) and _TOKEN_NAME.sub("", line).strip():
-                lines.setdefault(_live(line, known), set()).update(names)
+                with suppress(MissingVariables):
+                    lines.setdefault(variables.render(line, known).strip(), set()).update(names)
     rests = []  # the texts without the secrets that have a place of their own
     for side, state in ((groups, base), (other.groups, other.base)):
         for item, pieces in side:
@@ -1075,7 +1227,7 @@ def _named(
                 for value in here.get((item.file, piece.key), ()) if piece.structured else ():
                     text = text.replace(value, "")
                 own = held if piece.structured else needed(old)
-                same = {n for line in piece.text.split("\n") for n in lines.get(line, ())}
+                same = {n for line in piece.text.split("\n") for n in lines.get(line.strip(), ())}
                 same |= own if piece.structured else own | moved
                 rests.append((piece, text, own, same))
 
@@ -1098,7 +1250,8 @@ def _named(
         texts = (t for s in (base, other.remote) for t in texts_of(s, place))
         return name in other.names and not any(name in needed(text) for text in texts)
 
-    secrets, result.earlier = unique_names(found, known, in_use, before, foreign)
+    renamed = new_names(base, other.remote)
+    secrets, result.earlier = unique_names(found, known, in_use, before, foreign, renamed, there)
     listed = {secret.name for secret in secrets}
     kept = [
         Secret(new, piece.item, piece.key, known[old], EARLIER)
@@ -1118,6 +1271,69 @@ def texts_of(state: State, area: Address | None = None) -> Iterator[str]:
             yield value.text or ""
         else:
             yield from (text for _, text in strings(value))
+
+
+def renamed_lines(old: State, new: State) -> dict[str, str]:
+    """The lines in which only the names of secrets changed. This is the work of a machine that
+    has a new password and keeps the old one in a text."""
+    return {a: b for texts in _both_texts(old, new) for a, b in _only_names(*texts)}
+
+
+def _only_names(before: str, after: str) -> Iterator[tuple[str, str]]:
+    """The old and the new form of the lines in which only the names changed."""
+    if before == after or not needed(before):
+        return
+    ours, theirs = before.split("\n"), after.split("\n")
+    forms: dict[str, set[str]] = {}
+    for line in set(theirs).difference(ours):
+        forms.setdefault(_TOKEN_NAME.sub(PREFIX, line), set()).add(line)
+    for line in set(ours).difference(theirs):
+        found = forms.get(_TOKEN_NAME.sub(PREFIX, line), ()) if needed(line) else ()
+        found = [form for form in found if _one_secret(line, form)]
+        if len(found) == 1:
+            yield line, found[0]
+
+
+def _one_secret(line: str, other: str) -> bool:
+    """True if two lines have the same words, and names of the same secrets. `KEY` and `KEY_2`
+    are two values of one secret, but `KEY_1` and `KEY_2` are two secrets."""
+    if _TOKEN_NAME.sub(PREFIX, line) != _TOKEN_NAME.sub(PREFIX, other):
+        return False
+    pairs = zip(_names(line), _names(other), strict=True)
+    return all(a == b or a == first_name(b) or first_name(a) == b for a, b in pairs)
+
+
+def _both_texts(old: State, new: State) -> Iterator[tuple[str, str]]:
+    """The texts at one place in two states."""
+    for file in old.files.keys() & new.files.keys():
+        yield old.files[file].text or "", new.files[file].text or ""
+    for file in old.data.keys() & new.data.keys():
+        after = dict(strings(new.data[file]))
+        yield from ((text, after.get(key, "")) for key, text in strings(old.data[file]))
+
+
+def new_names(old: State, new: State) -> dict[str, str]:
+    """The names that another machine gave to the earlier values of its secrets."""
+    pairs: set[tuple[str, str]] = set()
+    places: Counter[str] = Counter()
+    for before, after in _both_texts(old, new):
+        lines = dict(_only_names(before, after))
+        for a, b in lines.items():
+            pairs |= {(x, y) for x, y in zip(_names(a), _names(b), strict=True) if len(x) < len(y)}
+        places.update(n for x in after.split("\n") if x in lines.values() for n in _names(x))
+    if not pairs:
+        return {}
+    # With a second place, the name can belong to a different secret.
+    known = {name for text in texts_of(old) for name in needed(text)}
+    everywhere = Counter(name for text in texts_of(new) for name in _names(text))
+    times = Counter(first for first, _ in pairs)
+    sure = {b for _, b in pairs if b not in known and everywhere[b] == places[b]}
+    return {a: b for a, b in pairs if b in sure and times[a] == 1}
+
+
+def first_name(name: str) -> str:
+    """`KEY` for `KEY_2`. An earlier value and a second secret get a number."""
+    return _NUMBER.sub("", name)
 
 
 def _old_text(base: State, item: Item, piece: Piece) -> str:

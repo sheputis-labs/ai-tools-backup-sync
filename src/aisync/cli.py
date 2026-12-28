@@ -33,7 +33,7 @@ from .setup import Setup, Source, groups
 from .snapshots import SnapshotError
 from .state import StateError
 from .store import Store, StoreError, state_folder
-from .sync import Engine, SyncError, clean
+from .sync import HELD, Engine, SyncError, clean
 from .terminal import NoTerminal
 from .variables import VariableError
 from .vault import VaultError
@@ -414,10 +414,20 @@ def show_check(args: argparse.Namespace) -> int:
         report = analyze(machine, store, (args.target,), **options)
     else:
         report = analyze(machine, store, SYSTEMS, store.profiles(), **options)
+    problems = []
+    for engine in _engines():
+        try:
+            report.findings += engine.held_secrets()
+        except ERRORS as error:  # for example, the repository needs a newer version
+            problems.append(str(error))
+    problems = list(dict.fromkeys(problems))
     if args.json:
-        print(json.dumps(_report_data(report), indent=2))
+        data = _report_data(report) | {"replaced_secrets": ". ".join(problems) or "complete"}
+        print(json.dumps(data, indent=2))
     else:
         _print_report(report)
+        for problem in problems:
+            print(clean(f"The search for replaced secrets did not finish: {problem}"))
     return 1 if report.blocked else 0
 
 
@@ -447,7 +457,8 @@ def _print_report(report: Report) -> None:
     )
     if report.scan_error:
         print(f"The secret scan is not complete: {report.scan_error}. A push stops without it.")
-    if report.undecided or report.of(Severity.BLOCK) or report.of(Severity.WARN):
+    open_ = [*report.of(Severity.BLOCK), *report.of(Severity.WARN)]
+    if report.undecided or any(f.check != HELD for f in open_):  # only a push asks about that one
         print("To decide: aisync resolve")
 
 

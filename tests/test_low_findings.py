@@ -579,8 +579,9 @@ def test_a_renamed_skill_that_the_user_does_not_approve(pair, origin, answer, ow
     assert os.listdir(two.home / ".claude/skills") == ["tool" if answer == "r" else "Tool"]
 
 
-def add_file(origin, name: str, text: str) -> None:  # noqa: F811
-    """Add a file with git alone, because a disk can take two names for one file."""
+def add_file(origin, name: str, text: str | None) -> None:  # noqa: F811
+    """Add a file with git alone, because a disk can take two names for one file. Without a
+    text, delete the file."""
     index = {**os.environ, "GIT_INDEX_FILE": str(origin / "test-index")}
     who = ["-c", "user.name=x", "-c", "user.email=x@localhost", "-c", "core.ignorecase=false"]
 
@@ -590,9 +591,11 @@ def add_file(origin, name: str, text: str) -> None:  # noqa: F811
         assert done.returncode == 0, done.stderr
         return done.stdout.decode().strip()
 
-    blob = git("hash-object", "-w", "--stdin", text=text)
     git("read-tree", "main")
-    git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+    entry = f"0 {'0' * 40}"
+    if text is not None:
+        entry = f"100644 {git('hash-object', '-w', '--stdin', text=text)}"
+    git("update-index", "--index-info", text=f"{entry}\t{name}\n")
     commit = git("commit-tree", git("write-tree"), "-p", "main", "-m", "x")
     git("update-ref", "refs/heads/main", commit)
 

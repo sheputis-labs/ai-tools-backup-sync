@@ -19,6 +19,10 @@ The system SHALL scan each item for secrets before it writes to the repository o
 - **WHEN** a place in the repository holds a placeholder, and a push sends plain text for it
 - **THEN** the plan names the place and the secret, and without a terminal the item stays on the machine
 
+#### Scenario: Plain text before a push
+- **WHEN** a place in the repository holds a placeholder, this machine has plain text for it, and the user runs `aisync check`
+- **THEN** the findings name the place and the secret, and they do not show the text
+
 #### Scenario: New name for a file that held a secret
 - **WHEN** a push deletes a file with a placeholder and adds a similar file with plain text in this place
 - **THEN** the plan names the new file and the secret, and without a terminal the new file stays on the machine
@@ -57,6 +61,26 @@ The system SHALL replace each secret with a named placeholder. It SHALL keep the
 #### Scenario: Changed secret with its old value at another place
 - **WHEN** the user replaces a token at the place that gave the name, and the old value is still at another place, also in the other repository
 - **THEN** the new value keeps the name, the old value gets a free name, and the machine stores both values
+
+#### Scenario: Stored name that another machine takes
+- **WHEN** a push stops after it stored a new secret, and another machine pushes a different secret with the same name
+- **THEN** the next pull gives the stored value another name, and it asks for the value of the other secret
+
+#### Scenario: Value that a pull replaces
+- **WHEN** a pull replaces the value of a setting, and a text on this machine still has the old value
+- **THEN** the next push sends a placeholder in this text, and not the old value
+
+#### Scenario: Two secrets whose names end in a number
+- **WHEN** this machine has one value for `PASS_1` and `PASS_2`, and the user changes only the indentation of the lines that have them
+- **THEN** each line keeps its own placeholder
+
+#### Scenario: Copied line that another machine deletes
+- **WHEN** this machine copies a line with a short value to a new file, another machine deletes the line, and this machine pulls and pushes
+- **THEN** the new file in the repository has the placeholder, and not the value
+
+#### Scenario: Old value in a line that moved
+- **WHEN** one machine replaces a secret and keeps the old value in a text, and another machine moves this line to a new file
+- **THEN** the new file gets the name of the old value, so no machine gets the new value in this line
 
 #### Scenario: New name for a secret
 - **WHEN** a machine needs a name for a new secret, and the repository uses this name for another secret
