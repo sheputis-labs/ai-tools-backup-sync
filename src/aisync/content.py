@@ -99,14 +99,19 @@ def _named_builds(start: Path, sources: list[Path]) -> list[str]:
 def left_out(machine: Machine, item: Item) -> tuple[list[str], list[str]]:
     """Links and font files in a folder item. They do not sync."""
     start = locate(machine, item)
-    links, fonts = [], []
+    links: list[Path] = []
+    fonts: list[Path] = []
     if item.key or item.link_target or not start.is_dir():
-        return links, fonts
+        return [], []
     for folder, names, files in start.walk():
         links += [folder / n for n in (*names, *files) if (folder / n).is_symlink()]
         names[:] = [n for n in names if n not in SKIP_FOLDERS]
         fonts += [folder / n for n in files if Path(n).suffix.lower() in SUFFIXES]
-    return [[p.relative_to(start).as_posix() for p in sorted(g)] for g in (links, fonts)]
+
+    def names_of(paths: list[Path]) -> list[str]:
+        return [p.relative_to(start).as_posix() for p in sorted(paths)]
+
+    return names_of(links), names_of(fonts)
 
 
 def value_of(machine: Machine, item: Item) -> Any:
@@ -124,7 +129,8 @@ def pieces(machine: Machine, item: Item) -> Iterator[Piece]:
     if item.error:
         return
     if item.key:
-        marked, explained = set(), False
+        marked: set[str] = set()
+        explained = False
         if item.key[:1] == ("pluginConfigs",) and len(item.key) > 1:
             folder = installed_folder(machine, item.key[1])
             explained = bool(folder and manifest_name(folder))

@@ -67,7 +67,9 @@ def address(source: object) -> str:
     if source.get("source") != "git":
         return ""
     match = _URL.fullmatch(str(source.get("url", "")))
-    host = (match["host"] or match["short"]).lower() if match else ""
+    if match is None:
+        return ""
+    host = (match["host"] or match["short"]).lower()
     if host not in HOSTS or ".." in match["path"]:
         return ""
     return f"https://{host}/{match['path']}"

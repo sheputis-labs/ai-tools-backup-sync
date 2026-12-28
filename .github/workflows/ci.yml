@@ -18,23 +18,36 @@ jobs:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # The packages come as wheels, so no build script of a package runs. Then uv builds aisync.
+      - run: uv sync --locked --no-build --no-install-project
       - run: uv sync --locked
-      - run: uv run ruff check
-      - run: uv run ruff format --check
-      - run: uv run pytest
+      - run: uv run --no-sync ruff check
+      - run: uv run --no-sync ruff format --check
+      - run: uv run --no-sync pytest ${{ matrix.os == 'ubuntu-latest' && '--cov --cov-report=xml' || '' }}
+      - name: Keep the test coverage for SonarQube
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 1
       - run: uv tool install .
       - name: Set up a workstation as a guest, and remove everything again
-        run: uv run python scripts/check_contractor.py "$(uv tool dir --bin)/aisync"
+        run: uv run --no-sync python scripts/check_contractor.py "$(uv tool dir --bin)/aisync"
         shell: bash
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v7.1.0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache: false
@@ -43,8 +56,66 @@ jobs:
           go install filippo.io/age/cmd/age@v1.4.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: gitleaks git --no-banner --redact .
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Test with the real gitleaks and age programs
         run: uv run --locked pytest tests/test_real_programs.py
         env:
           AISYNC_REQUIRE_PROGRAMS: "1"
+  types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked --no-build --no-install-project
+      - run: uv run --no-sync mypy
+      - run: uv run --no-sync mypy --platform win32
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Search the locked packages for known vulnerabilities
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        with:
+          scan-args: |-
+            scan
+            source
+            --lockfile=uv.lock
+  workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked --no-build --no-install-project
+      - name: Search the workflows for security problems
+        run: uv run --no-sync zizmor .
+        env:
+          GH_TOKEN: ${{ github.token }}
+  sonarqube:
+    # This job holds a token, so it does not run or build the code of the project. It takes the
+    # coverage from the Linux tests, also when the Mac tests fail. GitHub gives no secrets to pull
+    # requests from forks and from Dependabot.
+    needs: test
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+      - name: Send the code and the test coverage, and wait for the quality gate
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

@@ -89,9 +89,9 @@ def _state_file(machine: Machine) -> dict:
     file = machine.home / ".claude.json"
     if not file.is_file():
         return {}
-    rule = find(ADAPTER.paths, (".claude.json",))
     base = Item("claude", ".claude.json", SyncClass.ASK)
-    return {(i.path, i.key): i for i in walk_file(ADAPTER, file, base, rule)}
+    rule = find(ADAPTER.paths, (base.path,))
+    return {(i.path, i.key): i for i in walk_file(ADAPTER, file, base, rule)} if rule else {}
 
 
 def _mcp_servers(file: Path) -> Iterator[Item]:

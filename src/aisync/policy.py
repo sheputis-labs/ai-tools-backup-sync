@@ -23,7 +23,7 @@ _LOOK = re.compile(
     r"zoom|sounds|theme|colors|appearance|worktrees|pane_scrollbars|minimum_contrast"
     r"|(ui_)?font(_\w+)?|terminal_(line_height|cell_width|scroll_speed|opacity|padding)"
 )
-_UNITS = {
+_UNITS: dict[tuple[str, ...], int] = {
     ("claude", "skills"): 3,
     ("claude", "agents"): 3,
     ("claude", "commands"): 3,

@@ -61,7 +61,7 @@ _STARTED = re.compile(
     r"\b(?:subprocess\.\w+|Popen|check_output|check_call|execFile(?:Sync)?|execSync|spawn(?:Sync)?"
     r"|os\.system|shutil\.which)\(\s*\[?\s*[rf]?[\"'`]([A-Za-z][\w.+-]*)"
 )
-_FRONT = re.compile(r"---\s*\n(.*?)\n---\s*(?:\n|$)", re.S)
+_FRONT = re.compile(r"---[^\S\n]*\n(.*?)\n---[^\S\n]*(?:\n|$)", re.S)
 _SERVERS = re.compile(r"^mcpServers:[ \t]*((?:.*)(?:\n[ \t]*-[ \t]*[\w-]+[ \t]*$)*)", re.M)
 
 

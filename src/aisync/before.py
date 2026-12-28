@@ -28,7 +28,7 @@ class Before:
         self.files: dict[str, dict] = {}
         self.plugins: list[str] = []  # names that aisync added to settings.json
         self.markets: list[str] = []
-        self._live: dict[str, dict | None] = {}  # tables just before a write
+        self._live: dict[str, Mapping[str, Any] | None] = {}  # tables just before a write
         file = self.folder / "manifest.json"
         if not file.is_file():
             return
@@ -69,7 +69,9 @@ class Before:
             # Nothing from aisync is in the file: no write, or a write that failed or was undone.
             number = entry["number"] if entry else len(self.files)
             made = entry["made"] if entry else []
-            entry = {"number": number, "kind": "absent", "was": was, "after": None, "made": made}
+            fresh: dict[str, Any] = {"number": number, "kind": "absent", "was": was}
+            fresh |= {"after": None, "made": made}
+            entry = fresh
             if path.is_symlink():
                 entry |= {"kind": "link", "link": os.readlink(path)}
             elif path.is_file():
@@ -111,7 +113,7 @@ class Before:
             same = fingerprint_of(path) == entry["after"]
         entry["edited"] = entry.get("edited", False) or not same
 
-    def _table(self, path: Path, entry: Mapping[str, Any]) -> dict | None:
+    def _table(self, path: Path, entry: Mapping[str, Any]) -> Mapping[str, Any] | None:
         """The content as data. None for text, and for a file that does not parse."""
         if path.is_symlink() or not path.is_file():
             return {}
@@ -167,7 +169,7 @@ class Before:
             (self.folder / f"{entry['number']}.new").unlink(missing_ok=True)
         self.save()
 
-    def _add_ours(self, path: Path, entry: Mapping[str, Any]) -> None:
+    def _add_ours(self, path: Path, entry: dict[str, Any]) -> None:
         """The file holds changes of the user, so only this write joins the content of aisync."""
         before, after = self._live.get(str(path)), self._table(path, entry)
         name = f"{entry['number']}.new"
@@ -190,10 +192,13 @@ class Before:
             self._keep(name, document.dump().encode())
 
     @staticmethod
-    def _note(entry: dict[str, Any], *tables: Mapping) -> None:
+    def _note(
+        entry: dict[str, Any], before: Mapping, after: Mapping, ours: Any, first: Any
+    ) -> None:
         """Keep the names of the values of the user that this write replaced."""
         known = entry.get("yours", [])
-        entry["yours"] = known + [n for n in map(list, replaced(*tables)) if n not in known]
+        names = map(list, replaced(before, after, ours, first))
+        entry["yours"] = known + [n for n in names if n not in known]
 
     def values(self, entry: Mapping[str, Any], side: str) -> dict:
         """The top-level keys of a file that also holds account data."""
@@ -214,7 +219,7 @@ def replaced(
         if new is MISSING or equal(old, new):
             continue
         if isinstance(old, Mapping) and isinstance(new, Mapping):
-            yield from replaced(old, new, *known, (*place, str(name)))
+            yield from replaced(old, new, known[0], known[1], (*place, str(name)))
         elif isinstance(old, list) and isinstance(new, list):
             lists = [new, *(k for k in known if isinstance(k, list))]
             gone = [e for e in old if not any(within(e, entries) for entries in lists)]

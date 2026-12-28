@@ -83,6 +83,8 @@ class Workstation:
 
     def talk(self, *args: str) -> tuple[int, str]:
         """In a terminal, with the answers of a user. Windows has no such terminal in Python."""
+        if sys.platform == "win32":
+            raise NotImplementedError
         import pty
         import select
 

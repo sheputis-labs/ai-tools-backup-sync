@@ -3,7 +3,7 @@
 import argparse
 import json
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import replace
 from functools import partial
@@ -158,15 +158,16 @@ def _machine() -> Machine:
 
 def _ask_hosts(machine: Machine) -> None:
     """Ask the public hosts if the marketplaces are public. A failure changes nothing."""
-    machine.public.refresh(address(source) for source in marketplaces(machine).values())
+    if isinstance(machine.public, PublicList):
+        machine.public.refresh(address(source) for source in marketplaces(machine).values())
 
 
 def _engine(private: bool = False, run: str = "") -> Engine:
     machine = _machine()
     store = Store.open(machine)
-    options = {"run": run} if run else {}
     secrets, attended = _secret_store(store), terminal.attended()
-    return Engine(machine, store, secrets, attended, private=private, **options)
+    engine = partial(Engine, machine, store, secrets, attended, private=private)
+    return engine(run=run) if run else engine()
 
 
 def _engines() -> Iterator[Engine]:
@@ -186,10 +187,10 @@ def show_status(args: argparse.Namespace) -> int:
     if args.json:
         parts = [engine.summary() for engine in _engines()]
         print(json.dumps({"version": 1, "repositories": parts}, indent=2, ensure_ascii=False))
-        return 0
-    for engine in _engines():
-        _title(engine)
-        engine.status()
+    else:
+        for engine in _engines():
+            _title(engine)
+            engine.status()
     return 0
 
 
@@ -265,13 +266,15 @@ def run_init(args: argparse.Namespace) -> int:
         connector = Connector(machine, store)
         if args.read_only:
             connector.read_only(args.read_only)
-            print("Connected. This machine can only pull.")
-            return 0
-        connection = connector.init("private" if args.private else "portable")
-    print(f"Connected to {connection.name}.")
-    if args.private:
+        else:
+            connection = connector.init("private" if args.private else "portable")
+            print(f"Connected to {connection.name}.")
+    if args.private and not args.read_only:
         _ask_roles(store)
-    print("Next: aisync check, then aisync push or aisync pull")
+    if args.read_only:
+        print("Connected. This machine can only pull.")
+    else:
+        print("Next: aisync check, then aisync push or aisync pull")
     return 0
 
 
@@ -285,8 +288,13 @@ def _ask_roles(store: Store) -> None:
     print(f"The private repository has items for these roles: {', '.join(known)}")
     text = input("Roles of this machine, with commas (empty for none): ")
     roles = [role.strip() for role in text.split(",") if role.strip()]
+
+    def add(store: Store) -> None:
+        for role in roles:
+            store.add_role(role)
+
     if roles:
-        _change(lambda store: [store.add_role(role) for role in roles])
+        _change(add)
 
 
 def _change(action: Callable[[Store], object]) -> None:
@@ -376,7 +384,12 @@ def show_inventory(args: argparse.Namespace) -> int:
     if args.json:
         data = {n: None if i is None else [x.to_dict() for x in i] for n, i in shown.items()}
         print(json.dumps(data, indent=2))
-        return 0
+    else:
+        _print_inventory(shown)
+    return 0
+
+
+def _print_inventory(shown: Mapping[str, list[Item] | None]) -> None:
     for name, items in shown.items():
         title = TOOLS[name][0]
         if items is None:
@@ -390,7 +403,6 @@ def show_inventory(args: argparse.Namespace) -> int:
             for item in group:
                 print(clean(f"    {_label(item)}"))
         print()
-    return 0
 
 
 def show_check(args: argparse.Namespace) -> int:

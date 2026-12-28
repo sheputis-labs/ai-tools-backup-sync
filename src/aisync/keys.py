@@ -184,7 +184,8 @@ def _change(chord: Chord, modifiers: Mapping[str, str]) -> Chord:
 def problems(bindings: Iterable[Binding], target: str, keymap: KeyMap | None) -> list[KeyProblem]:
     """Problems of the bindings on a target that is not the source system."""
     target = "windows" if target == "wsl" else target  # WSL uses the Windows keyboard
-    found, no_map = [], []
+    found: list[KeyProblem] = []
+    no_map: list[str] = []
     places: dict[tuple[str, tuple[Chord, ...]], list[Binding]] = defaultdict(list)
     changed = set()
     for binding in bindings:

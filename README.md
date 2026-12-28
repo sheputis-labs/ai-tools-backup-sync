@@ -80,7 +80,10 @@ uv sync
 uv run pytest
 uv run ruff check
 uv run ruff format --check
+uv run mypy
 ```
+
+`uv run pre-commit install` adds a hook that searches each commit for secrets. The hook runs Gitleaks.
 
 Tests use fake home folders with invented data. Do not add real configuration to this repository, because it is public.
 

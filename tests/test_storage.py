@@ -610,6 +610,37 @@ def test_changed_archives_stop(alone, tmp_path):
     assert not (new.home / ".claude").exists()
 
 
+def test_an_archive_with_an_unknown_method_names_the_problem(alone):
+    archive = bytearray(alone.side().export())
+    for mark, place in ((b"PK\x03\x04", 8), (b"PK\x01\x02", 10)):
+        archive[archive.index(mark) + place] = 99  # the number of the method in the header
+    with pytest.raises(ArchiveError, match="a method that aisync does not know"):
+        unpack(bytes(archive))
+
+
+def test_cli_init_connects_with_and_without_an_account(hub, monkeypatch, tmp_path, capsys):
+    from aisync.machine import Machine
+
+    monkeypatch.setattr(terminal, "attended", lambda: True)
+    monkeypatch.setattr(terminal, "agent", lambda: False)
+    Real(tmp_path / "one", hub).init()
+    address = str(hub.path("me/ai-tools-config"))
+    reader = Real(tmp_path / "reader", hub)
+    monkeypatch.setattr(Machine, "current", lambda: reader.machine)
+    assert cli.main(["init", "--read-only", address]) == 0
+    assert capsys.readouterr().out.endswith("Connected. This machine can only pull.\n")
+    assert Store.open(reader.machine).connections["portable"].url == address
+
+    writer = Real(tmp_path / "writer", hub)
+    monkeypatch.setattr(Machine, "current", lambda: writer.machine)
+    known = Store.open(reader.machine).connections["portable"]
+    monkeypatch.setattr(cli.Connector, "init", lambda self, kind: known)
+    assert cli.main(["init"]) == 0
+    output = capsys.readouterr().out
+    assert f"Connected to {known.name}." in output
+    assert "Next: aisync check" in output
+
+
 def test_cli_export_does_not_replace_a_file(alone, monkeypatch, tmp_path, capsys):
     from aisync.machine import Machine
 

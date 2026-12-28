@@ -73,10 +73,10 @@ def unpack(content: bytes) -> Archive:
         archive = Archive(str(manifest["os"]), dict(manifest["tools"]), list(manifest["secrets"]))
     except ArchiveError:
         raise
-    except (zipfile.BadZipFile, KeyError, ValueError, TypeError, EOFError, OSError, RuntimeError):
-        raise ArchiveError("this is not an aisync archive, or it is damaged") from None
     except NotImplementedError:
         raise ArchiveError("the archive uses a method that aisync does not know") from None
+    except (zipfile.BadZipFile, KeyError, ValueError, TypeError, EOFError, OSError, RuntimeError):
+        raise ArchiveError("this is not an aisync archive, or it is damaged") from None
     if version > FORMAT:
         raise ArchiveError("the archive needs a newer version of aisync")
     if set(sums) != set(files):

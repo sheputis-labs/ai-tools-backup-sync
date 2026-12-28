@@ -18,5 +18,5 @@ The rule tables come from the adapter files. Run `uv run python scripts/update_p
 
 - Do not put real configuration, account names, host names, or home paths in code, tests, or documents. Use invented data.
 - Output, logs, and errors never show a configuration value that can be a secret or a marker.
-- Before a commit, run `uv run ruff check`, `uv run ruff format --check`, and `uv run pytest`.
+- Before a commit, run `uv run ruff check`, `uv run ruff format --check`, `uv run mypy`, and `uv run pytest`.
 - Write documents in plain English: short sentences, active voice, no contractions.

@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher, get_close_matches
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import islice, pairwise, product
 from typing import Any
 
@@ -35,7 +35,7 @@ _NAME = re.compile(
     re.I,
 )
 # These names can also mean a key of the keyboard, or a table. So the value counts too.
-_MAYBE = re.compile(r"encryption|signing|(?:^|[_-])(?:pass|key|salt|pin)$", re.I)
+_MAYBE = re.compile(r"encryption|signing|(?:(?:^|[_-])(?:pass|key|salt|pin)$)", re.I)
 # In a table of environment variables, and in the options of a plugin, the name decides, also
 # for a value that is made of plain words, for example `correct-horse`.
 _ENV_NAME = re.compile(
@@ -82,7 +82,7 @@ _COUNT = re.compile(
     re.I,
 )
 _LIMIT = re.compile(r"(?:max|min)[_-]", re.I)
-_RANDOM = re.compile(r"(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{12,}", re.I)
+_RANDOM = re.compile(r"(?<![a-z\d])(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{12,}", re.I)
 _CHORD = re.compile(
     r"(?:(?:ctrl|control|alt|opt|option|cmd|command|super|meta|shift|hyper|prefix|leader|win|mod"
     r"|<\w+>)[ +-])+\S{1,12}",
@@ -106,7 +106,7 @@ _ARGUMENT = re.compile(
     r"(?P<quote>[\"']?)(?P<value>[^\s\"']+)(?P=quote)",
     re.I,
 )
-_FLAG = re.compile(r"--?[\w-]*(?:token|secret|password|passwd|api-?key|apikey)[\w-]*", re.I)
+_FLAG = re.compile(r"--?(?=[\w-]*(?:token|secret|password|passwd|api-?key))[\w-]+", re.I)
 _URL_USER = re.compile(r"\b[a-z][\w+.-]*://[^/\s:@\"']*:(?P<value>[^/\s@\"']+)@", re.I)
 _URL_QUERY = re.compile(
     r"[?&][\w-]*(?:token|secret|password|key|sig(?:nature)?)=(?P<value>[^&\s\"'#]+)", re.I
@@ -493,7 +493,7 @@ class Lines:
     def _forms(self, line: str) -> Iterator[str]:
         """The line, and the line with the names that earlier values got."""
         for names in self._swaps(_names(line)):
-            yield _TOKEN_NAME.sub(lambda m, names=names: f"{PREFIX}secret:{names[m[1]]}}}", line)
+            yield _TOKEN_NAME.sub(partial(_renamed, names), line)
 
     def _swaps(self, names: Iterable[str]) -> Iterator[dict[str, str]]:
         names = list(dict.fromkeys(names))
@@ -650,6 +650,14 @@ def _word(value: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![^\W_]){re.escape(value)}(?![^\W_])")
 
 
+def _one_word(line: str) -> bool:
+    return sum(bool(re.search(r"\w", part)) for part in line.split()) == 1
+
+
+def _renamed(names: Mapping[str, str], token: re.Match[str]) -> str:
+    return f"{PREFIX}secret:{names[token[1]]}}}"
+
+
 def _names(text: str) -> list[str]:
     return _TOKEN_NAME.findall(text)
 
@@ -678,7 +686,8 @@ def plain_now(old: str, new: str) -> set[str]:
     # A line that only moved is in both texts.
     gone = list((Counter(theirs) - Counter(ours)).elements())
     fresh = [line for line in (Counter(ours) - Counter(theirs)).elements() if line.strip()]
-    result, alone = set(), Counter()
+    result: set[str] = set()
+    alone: Counter[str] = Counter()
     emptied: dict[str, str] = {}  # lines that only lost the secret, with the new line
     others = [line for line in gone if not needed(line)]
     held = [line for line in gone if needed(line)]
@@ -711,7 +720,7 @@ def plain_now(old: str, new: str) -> set[str]:
                 continue
             # The text can be in the next line now. Another new line says nothing.
             open_ = emptied[line].rstrip().endswith((":", "="))
-            words = [n for n in now if open_ or len(re.findall(r"\S*\w\S*", n)) == 1]
+            words = [n for n in now if open_ or _one_word(n)]
             result |= _lost(line, words, line if few else "\n".join(theirs[i:j]), few)
         rest = "\n".join(line for line in before if line not in emptied)
         result |= _lost(rest, now, rest if few else "\n".join(theirs[i:j]), few)
@@ -1092,9 +1101,9 @@ def _named(
     secrets, result.earlier = unique_names(found, known, in_use, before, foreign)
     listed = {secret.name for secret in secrets}
     kept = [
-        Secret(new, places[old].item, places[old].key, known[old], EARLIER)
+        Secret(new, piece.item, piece.key, known[old], EARLIER)
         for old, new in result.earlier.items()
-        if new not in listed and places.get(old)
+        if new not in listed and (piece := places.get(old))
     ]
     # The old value goes first, so a stop between the two does not lose it.
     first = set(result.earlier.values())

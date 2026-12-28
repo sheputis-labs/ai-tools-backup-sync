@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from .adapter import load_adapter
 from .documents import DocumentError, load
@@ -45,7 +45,7 @@ def read_json(file: Path) -> Mapping:
         return {}
 
 
-def valid_name(name: object) -> bool:
+def valid_name(name: object) -> TypeGuard[str]:
     return isinstance(name, str) and bool(_NAME.fullmatch(name)) and ".." not in name
 
 
@@ -136,7 +136,7 @@ def _local_plugins(
                 yield str(market), str(plugin["name"]), folder
 
 
-def is_local(source: object) -> bool:
+def is_local(source: object) -> TypeGuard[Mapping]:
     return isinstance(source, Mapping) and source.get("source") in LOCAL_SOURCES
 
 

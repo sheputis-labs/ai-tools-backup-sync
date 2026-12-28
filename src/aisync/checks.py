@@ -57,7 +57,7 @@ _PRIVATE_IP = re.compile(
     r"(?<![\w.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?![\w.])"
 )
 _DEVICE = re.compile(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b", re.I)
-_BAD_NAME = re.compile(r'[<>:"|?*\\\x00-\x1f]|[ .]$')
+_BAD_NAME = re.compile(r'[<>:"|?*\\\x00-\x1f]|(?:[ .]$)')
 _RESERVED = re.compile(r"(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?", re.I)
 
 
@@ -187,7 +187,9 @@ def marker_names(
     kinds: Mapping[str, str],
 ) -> Iterator[Finding]:
     """A name of a file, a server, or a link target goes to the repository too."""
-    for where, name in names if pattern else ():
+    if pattern is None:
+        return
+    for where, name in names:
         match = pattern.search(re.sub(r"[_\W]+", " ", name)) or pattern.search(name)
         if match:
             text = f"has a marker in a name: {kinds[match[0].lower()]}"
@@ -221,7 +223,7 @@ def scripts(piece: Piece) -> Iterator[Finding]:
             piece.item,
             "has CRLF line endings, stored with LF",
             "crlf",
-            **where,
+            piece.file,
         )
     if not name.endswith((".ps1", ".bat", ".cmd")) and not piece.shell:
         yield from _system_programs(piece.item, file_programs(name, piece.text), where)
@@ -234,7 +236,7 @@ def scripts(piece: Piece) -> Iterator[Finding]:
                 piece.item,
                 "is a Windows script",
                 name,
-                **where,
+                piece.file,
                 targets=NOT_WINDOWS,
                 proposal="limit",
             )

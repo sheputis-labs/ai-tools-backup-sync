@@ -5,7 +5,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -188,7 +188,7 @@ class Removal:
         names = (Path(n) for n in self.before.files)
         return [n for n in names if str(n) != str(path) and folded(str(n)) == folded(str(path))]
 
-    def _side(self, entry: Mapping, side: str) -> dict:
+    def _side(self, entry: Mapping, side: str) -> MutableMapping[str, Any]:
         """The content before aisync, or the last content from aisync, as a table."""
         if entry.get("names"):
             return self.before.values(entry, side)
@@ -278,8 +278,8 @@ class Removal:
             texts = [side.decode("utf-8", "replace") for side in (old, now)]
         for name, value in self.engine.secrets.all().items():
             texts = [t.replace(value, f"({name})") for t in texts]
-        sides = [t.splitlines() for t in texts]
-        lines = list(difflib.unified_diff(*sides, "before aisync", "now", lineterm="", n=2))
+        first, last = (t.splitlines() for t in texts)
+        lines = list(difflib.unified_diff(first, last, "before aisync", "now", lineterm="", n=2))
         for line in lines[:LONGEST_DIFF]:
             self.say(f"    {_printable(line)}")
         if len(lines) > LONGEST_DIFF:
@@ -445,8 +445,8 @@ def _without(entry: Mapping, ours: list, first: list) -> Any:
             lists = [[x for e in side for x in list_in(e, name)] for side in (ours, first)]
             rest[name] = _take_out(entry[name], *lists, restore=False)
         elif twin:
-            sides = ({name: side[name]} if name in side else {} for side in (twin, below))
-            _take_back(rest, *sides)
+            sides = [{name: side[name]} if name in side else {} for side in (twin, below)]
+            _take_back(rest, sides[0], sides[1])
     gone = not equal(rest, entry) and not any(rest.get(n) for n in parts)
     return MISSING if gone else rest
 
@@ -459,14 +459,14 @@ def _restore_groups(result: list, ours: list, first: list) -> None:
     """Bring back what aisync removed from the groups of the user."""
     for group in groups(first).values():
         written, now = _group_like(group, ours), _group_like(group, result)
-        lost = {}
+        lost: dict[str, Any] = {}
         for name, part in group.items():
             if isinstance(part, list):
                 known = [*list_in(written, name), *list_in(now, name)]
                 lost[name] = [e for e in part if not any(alike(e, k) for k in known)]
             elif isinstance(part, Mapping):
-                known = {**written.get(name, {}), **now.get(name, {})}
-                lost[name] = {k: v for k, v in part.items() if k not in known}
+                there = {**written.get(name, {}), **now.get(name, {})}
+                lost[name] = {k: v for k, v in part.items() if k not in there}
         if not any(lost.values()):
             continue
         place = next((e for e in result if is_group(e) and same_frame(e, group)), None)

@@ -7,6 +7,7 @@ import shutil
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from .documents import DocumentError, parse
 from .private import write_private
@@ -52,7 +53,8 @@ class Snapshot:
     def record(self, path: Path, names: tuple[str, ...] = (), before: str = "") -> None:
         """`names` limits the copy to these top-level keys, for a file with account data.
         `before` is the hash of the old content."""
-        entry = {"path": str(path), "kind": "absent", "after": None, "names": list(names)}
+        entry: dict[str, Any] = {"path": str(path), "kind": "absent", "after": None}
+        entry["names"] = list(names)
         entry["before"] = before
         if path.is_symlink():
             entry |= {"kind": "link", "link": os.readlink(path)}
