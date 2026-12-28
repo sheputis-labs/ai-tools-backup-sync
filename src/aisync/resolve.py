@@ -1,6 +1,6 @@
 """Ask the user about each open finding and undecided item, and store the answers."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 from .analysis import Report, analyze
@@ -41,7 +41,7 @@ def resolve(
     **facts: Any,
 ) -> Report:
     """`facts` tells about the repositories, see `Engine.facts`."""
-    secrets = secrets or SecretStore(store.folder)
+    secrets, other = secrets or SecretStore(store.folder), facts.get("other")
 
     def current() -> Report:
         known = secrets.all()
@@ -49,6 +49,9 @@ def resolve(
         earlier = {new: old for old, new in report.earlier.items()}
         for secret in report.secrets:
             if secret.name in earlier:
+                kind = "private" if secret.item.private else "portable"
+                place = (secret.item.file, secret.key)
+                secrets.wait(secret.name, kind, [place], earlier[secret.name])
                 secrets.put(secret.name, secret.value, secret.purpose)
                 say(f"Another place still has the earlier value of {earlier[secret.name]}. ")
                 say(f"This machine stored that value as {secret.name}.")
@@ -65,7 +68,7 @@ def resolve(
             # An earlier answer can cover this finding too.
             if finding.severity is not Severity.INFO and not store.accepts(finding.decision):
                 if finding.check == "secret":
-                    _secret(store, secrets, finding, ask, say)
+                    _secret(store, secrets, finding, ask, say, other.names if other else ())
                 else:
                     _finding(machine, store, finding, ask, say)
                 store.save()
@@ -127,7 +130,11 @@ def _finding(machine: Machine, store: Store, finding: Finding, ask, say) -> None
         _variable(machine, store, finding, ask, say)
 
 
-def _secret(store: Store, secrets: SecretStore, finding: Finding, ask, say) -> None:
+def _secret(
+    store: Store, secrets: SecretStore, finding: Finding, ask, say, in_use: Collection[str]
+) -> None:
+    """`in_use` holds the names in the repositories. Until the next push, another machine can
+    take a name that is not there."""
     if finding.evidence in secrets.all().values():
         return  # an earlier answer covers the same value
     say(f"\n{finding.severity}: {finding.place}\n  {finding.message}")
@@ -144,14 +151,22 @@ def _secret(store: Store, secrets: SecretStore, finding: Finding, ask, say) -> N
     elif answer == "c":
         store.choose(finding.item, SyncClass.ACCOUNT)
     elif answer == "k":
-        name = finding.secret_name  # for a changed value, this is the name that it had before
-        while not name:
-            name = ask("  Name of the secret, for example MY_API_KEY: ").strip().upper()
-            if not check_secret_name(name) or secrets.get(name) is not None:
-                say("  Use a new name with letters, digits, and underscores.")
-                name = ""
-        if not secrets.put(name, finding.evidence, finding.place):
-            say("  No keychain is available. The value is in a private file on this machine.")
+        _keep_secret(secrets, finding, ask, say, in_use)
+
+
+def _keep_secret(secrets: SecretStore, finding: Finding, ask, say, in_use: Collection[str]) -> None:
+    name = finding.secret_name  # for a changed value, this is the name that it had before
+    while not name:
+        name = ask("  Name of the secret, for example MY_API_KEY: ").strip().upper()
+        if not check_secret_name(name) or secrets.get(name) is not None:
+            say("  Use a new name with letters, digits, and underscores.")
+            name = ""
+    # A name that the repository has is the choice of the user for this value.
+    if secrets.get(name) is None and name not in in_use:
+        kind = "private" if finding.item.private else "portable"
+        secrets.wait(name, kind, [(finding.item.file, finding.item.key)])
+    if not secrets.put(name, finding.evidence, finding.place):
+        say("  No keychain is available. The value is in a private file on this machine.")
 
 
 def _keymap(machine: Machine, store: Store, finding: Finding, ask, say) -> None:

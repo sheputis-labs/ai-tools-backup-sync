@@ -117,11 +117,28 @@
 
 None of these points blocks a release. Each one is rare, or it leads to a question too many.
 
-- [ ] 14.1 Warn if a line gets a new variable and also a plain password in the place of the secret
-- [ ] 14.2 Find a password of two or more words in a new line that is indented below the old one, and give no warning for a new heading there
-- [ ] 14.3 Keep the note of a moved line while the other repository has a conflict or an item that waits
-- [ ] 14.4 Find an old short value in a line with a home path if the line moves in the push that changes the password
-- [ ] 14.5 Use each old line only once if two secrets have one value and both lines get new words
-- [ ] 14.6 After a push that stops, give a stored value another name if a different machine took its name
-- [ ] 14.7 Show the warning "held the secret" in `aisync check` too
-- [ ] 14.8 Settle an item whose name got a different case on two machines
+- [x] 14.1 Warn if a line gets a new variable and also a plain password in the place of the secret
+- [x] 14.2 Find a password of two or more words in a new line that is indented below the old one, and give no warning for a new heading there
+- [x] 14.3 Keep the note of a moved line while the other repository has a conflict or an item that waits
+- [x] 14.4 Find an old short value in a line with a home path if the line moves in the push that changes the password
+- [x] 14.5 Use each old line only once if two secrets have one value and both lines get new words
+- [x] 14.6 After a push that stops, give a stored value another name if a different machine took its name
+- [x] 14.7 Show the warning "held the secret" in `aisync check` too
+- [x] 14.8 Settle an item whose name got a different case on two machines
+- [x] 14.9 Warn about a short file with a new name if three or more secrets in one line become plain text
+- [x] 14.10 Find a number as a secret under the names `SMSPIN` and `oneTimePass`
+- [x] 14.11 Keep the old value in a line that one machine moves while another machine changes the password
+- [x] 14.12 Keep all files of an item in the repository while its new name in another case waits
+- [x] 14.13 Find an old short value in a line if another machine deletes this line before the push
+- [x] 14.14 Settle a folder or a file inside a skill whose name got a different case on two machines
+- [x] 14.15 Show both texts in the question if one machine renamed the file only in case
+- [x] 14.16 Keep the file of a Mac if a Linux machine adds or renames the same folder in upper or lower case
+- [ ] 14.17 Ask about the name if two machines changed its case in different ways, and the scan stopped the item on one of them. Nothing is lost, but the user must rename the item by hand
+- [x] 14.18 Keep two secrets apart if their names end in a number, such as `PASS_1` and `PASS_2`
+- [x] 14.19 Store a value that a pull replaces, if a text here still has it
+- [ ] 14.20 Do not ask for a value that a machine already has. If a machine used one value for two servers and then changes one of them, the other server can get a new name for the same value
+- [ ] 14.21 Warn if a theme file gets a different case in its name and also plain text in the place of a secret. A theme file normally has no secret
+- [ ] 14.22 Give each line the right name if two secrets have one value here, and the user moves both lines to another file in a different order, or to a file that already has one of them
+- [ ] 14.23 Find a new password in a new text if the user did not push it, and a pull then removes its setting. The store has only the older password at that time
+- [ ] 14.24 Find a value in a text of the private repository if a pull of the portable repository replaces this value
+- [ ] 14.25 Settle a file on a Mac if the repository had two names for it before the first pull, and somebody deletes the one that the Mac changed. Nothing is lost, but the user must rename the file by hand

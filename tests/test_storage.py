@@ -940,6 +940,49 @@ def assert_safe(hub, *lines: str) -> None:
     assert all(line.replace("zq7xk", "${aisync:secret:DB_TOKEN}") in private for line in lines)
 
 
+def test_a_line_that_moves_to_an_item_that_waits(both, hub):
+    """The other repository gets a push, but the item with the line is not in it."""
+    _, two = both
+    two.write(".claude/rules/client.md", "Rules\n")
+    place, line = "claude/rules/new.md", "The login is zq7xk today."
+    two.write(".claude/rules/new.md", f"{line}\n")
+    choose(two, place, SyncClass.ACCOUNT)
+    two.write(".claude/rules/own.md", "Mine\nMore\n")
+    push_both(two)
+    two.opt_in(place, "personal")
+    push_both(two)
+    assert_safe(hub, line)
+
+
+def test_a_line_that_moves_to_an_item_with_a_conflict(both, hub, tmp_path):
+    _, two = both
+    own = "claude/rules/own.md"
+    three = Real(tmp_path / "three", hub)
+    three.init()
+    three.init("private")
+    three.role("personal")
+    three.answers = {"hidden": "typed-value"}
+    for private in (False, True):
+        three.side(private).pull(yes=True)
+    three.write(".claude/rules/own.md", "Theirs\n")
+    three.side(True).push(yes=True)
+    line = "The login is zq7xk today."
+    two.write(".claude/rules/client.md", "Rules\n")
+    two.write(".claude/rules/own.md", f"Mine\n{line}\n")
+    two.write(".claude/rules/new.md", "New\n")
+    to_private(two, "claude/rules/new.md")
+    two.side().push(yes=True)
+    two.answers = {"  > ": "s"}
+    two.side(True).pull(yes=True)
+    assert (
+        own in {a[0] for a in two.side(True).push(yes=True).left} or "changed on both" in two.text
+    )
+    two.answers = {"  > ": "l"}
+    two.side(True).pull(yes=True)
+    push_both(two)
+    assert_safe(hub, line)
+
+
 @pytest.mark.parametrize("interactive", [True, False])
 def test_a_line_that_moves_to_the_other_repository(both, hub, interactive):
     _, two = both

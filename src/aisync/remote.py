@@ -5,7 +5,7 @@ that the user confirmed, or not at all.
 """
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -13,7 +13,7 @@ from .documents import Document
 from .keys import KeyMap, map_data, read_bindings
 from .layers import Edit, apply_edit, layer_prefixes, merge, plan_edits
 from .machine import Machine
-from .policy import folded, refusal
+from .policy import folded, refusal, spelled
 from .repository import Tree
 from .state import (
     MISSING,
@@ -81,9 +81,10 @@ class Remote:
         store: Store,
         layers: list[str] | None = None,
         place: Callable[[Address], int] | None = None,
+        synced: Iterable[str] = (),
     ):
         """`layers` names other layers than those of the portable repository. `place` gives
-        the layer for a new item."""
+        the layer for a new item. `synced` names the files that this machine synced before."""
         self.tree = dict(tree)
         self.machine, self.store = machine, store
         self.layers, self.place = layers, place
@@ -91,6 +92,8 @@ class Remote:
         self.refused: list[tuple[Address, str]] = []
         self.spelling: dict[str, str] = {}  # how macOS and Windows write a file or a folder
         self.crowded: set[str] = set()  # places with a second name in another case
+        self.synced = {folded(file) for file in synced}
+        self.stored: dict[str, str] = {}  # files with another name in the repository than here
         self.skipped: dict[str, list[str]] = {}  # bindings that this system does not get
         self.state = self._effective()
 
@@ -156,9 +159,18 @@ class Remote:
         reason = refusal((file, ()))
         if not reason and self.machine.os in ("macos", "windows"):
             reason = self._other_case(file)
+            name = spelled(file, self.spelling)
+            free = name not in state.files or self.stored.get(name) == file
+            if reason and free and folded(file) in self.synced:
+                # The folder has two names there. Without this, a pull deletes the file here.
+                self._other_case(name)  # the folder can hold two names itself
+                self.stored[name] = file
+                state.files[name] = blob
+                return
         if reason:
             self.refused.append(((file, ()), reason))
         else:
+            self.stored.pop(file, None)
             state.files[file] = blob
 
     def _other_case(self, file: str) -> str:
@@ -207,7 +219,8 @@ class Remote:
                 self._write_data(file, {} if value is MISSING else value)
             else:
                 self._write_blob(file, value)
-        again = Remote(self.tree, self.machine, self.store, self.layers, self.place)
+        names = (self.tree, self.machine, self.store, self.layers, self.place, self.synced)
+        again = Remote(*names)
         for file in again.state.names() | new.names():
             if not equal(again.state.get((file, ())), new.get((file, ()))):
                 raise StateError(f"cannot store the change of {file} in the layers")
@@ -241,6 +254,7 @@ class Remote:
         return self.tree
 
     def _write_blob(self, file: str, value: Any) -> None:
+        file = self.stored.get(file, file)
         flags = [self._flags(p) for p in self.prefixes]
         holders = [
             i

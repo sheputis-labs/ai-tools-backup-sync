@@ -56,8 +56,9 @@ from .variables import MissingVariables, Variables, map_strings
 OTHER_MACHINES = "is not for this machine"
 ALWAYS_HOLD = {"syntax", "round-trip", "secret"}
 ACCOUNT = "belongs to an account or a client, so it stays on this machine"
+NO_CLASS = "has no class yet. Run: aisync resolve"
 _NOTES = {
-    SyncClass.ASK: "has no class yet. Run: aisync resolve",
+    SyncClass.ASK: NO_CLASS,
     SyncClass.ACCOUNT: ACCOUNT,
     SyncClass.MACHINE: "stays local on this machine",
     SyncClass.REINSTALL: "is installed by its own program",
@@ -150,10 +151,15 @@ def capture(
     return local
 
 
-def keep_names(state: State, base: State, known: Mapping[str, str], other: State) -> None:
+def keep_names(
+    state: State, base: State, known: Mapping[str, str], other: State, remote: State
+) -> None:
     """A place that did not change keeps its secrets from the last sync. An item can come from
     the `other` repository, so the last sync of that one counts too."""
     lines = Lines(known)
+    # A line that moved here gets the names that it has in the repository now.
+    newer = lines.newer(base, remote)
+    lines.add("\n".join(newer.values()))
     texts: dict[str, str] = {}
     for side in (base, other):  # the lines of both count, also for a file that both have
         for file, blob in side.files.items():
@@ -169,6 +175,7 @@ def keep_names(state: State, base: State, known: Mapping[str, str], other: State
     # A new file can be an old one with another name.
     gone = (texts[f] for f in base.files if f not in state.files)
     gone = "\n".join(text for text in gone if needed(text))
+    gone = "\n".join(newer.get(line, line) for line in gone.split("\n"))
     # A new file can also be the copy of a file with changes, so the new files come last.
     for file in sorted(state.files, key=lambda f: (f not in texts, f)):
         blob = state.files[file]
