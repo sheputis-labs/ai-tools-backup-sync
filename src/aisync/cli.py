@@ -266,13 +266,15 @@ def run_init(args: argparse.Namespace) -> int:
         connector = Connector(machine, store)
         if args.read_only:
             connector.read_only(args.read_only)
-            print("Connected. This machine can only pull.")
-            return 0
-        connection = connector.init("private" if args.private else "portable")
-    print(f"Connected to {connection.name}.")
-    if args.private:
+        else:
+            connection = connector.init("private" if args.private else "portable")
+            print(f"Connected to {connection.name}.")
+    if args.private and not args.read_only:
         _ask_roles(store)
-    print("Next: aisync check, then aisync push or aisync pull")
+    if args.read_only:
+        print("Connected. This machine can only pull.")
+    else:
+        print("Next: aisync check, then aisync push or aisync pull")
     return 0
 
 
