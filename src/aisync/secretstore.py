@@ -121,6 +121,17 @@ class SecretStore:
         noted[name] = {"places": [*old, *new], "earlier": earlier}
         self._save(self._unsent, noted)
 
+    def note_places(
+        self, kind: str, places: Mapping[str, list[tuple[str, tuple[str, ...]]]]
+    ) -> None:
+        """The places that have these waiting names in the next push. If another machine has such a
+        name at one of them, the push arrived."""
+        noted = self.unsent
+        for name, here in places.items():
+            others = [place for place in noted[name]["places"] if place[0] != kind]
+            noted[name]["places"] = [*others, *([kind, file, list(key)] for file, key in here)]
+        self._save(self._unsent, noted)
+
     def sent(self, names: Collection[str]) -> None:
         noted = self.unsent
         if noted.keys() & set(names):

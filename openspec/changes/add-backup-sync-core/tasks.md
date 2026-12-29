@@ -139,6 +139,14 @@ None of these points blocks a release. Each one is rare, or it leads to a questi
 - [ ] 14.20 Do not ask for a value that a machine already has. If a machine used one value for two servers and then changes one of them, the other server can get a new name for the same value
 - [ ] 14.21 Warn if a theme file gets a different case in its name and also plain text in the place of a secret. A theme file normally has no secret
 - [ ] 14.22 Give each line the right name if two secrets have one value here, and the user moves both lines to another file in a different order, or to a file that already has one of them
-- [ ] 14.23 Find a new password in a new text if the user did not push it, and a pull then removes its setting. The store has only the older password at that time
-- [ ] 14.24 Find a value in a text of the private repository if a pull of the portable repository replaces this value
+- [x] 14.23 Find a new password in a new text if the user did not push it, and a pull then removes its setting. The store has only the older password at that time
+- [x] 14.24 Find a value in a text of the private repository if a pull of the portable repository replaces this value
 - [ ] 14.25 Settle a file on a Mac if the repository had two names for it before the first pull, and somebody deletes the one that the Mac changed. Nothing is lost, but the user must rename the file by hand
+- [x] 14.26 Store a value that a restore replaces, and a new password that a text gets when it arrives, while the store has only the older one
+- [ ] 14.27 Find a value in a text if `aisync undo` takes it away from its setting. The user must change the password after a pull, write it in a text too, and undo the pull
+- [ ] 14.28 Ask for a value if a restore asked for a secret, and the repository uses its name for another one
+- [ ] 14.29 Ask for a value if another machine removes a secret and uses its name for a new one
+- [ ] 14.30 Ask for a value if the store has a password of a setting that another machine removed, and a new setting here gets this password
+- [ ] 14.31 Keep a value that a pull took away if the user adds its setting again with a third value
+- [ ] 14.32 Ask no conflict question if two machines change a password and a text keeps the earlier one, whose name waits here
+- [ ] 14.33 Ask for no value if a push arrived, the program then stopped, and the user changed the same item before the next pull

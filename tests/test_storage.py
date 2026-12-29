@@ -1021,3 +1021,114 @@ def test_a_private_item_that_was_portable_for_some_time(both, hub):
     to_private(two, place)
     push_both(two)
     assert_safe(hub, "The key: zq7xk.")
+
+
+# A pull takes a value away from its place, and a text that another push sends still has it.
+
+
+OWN = "claude/rules/own.md"
+
+
+def assert_no_value(hub, value: str, end: str) -> None:
+    assert all(value.encode() not in history(hub.path(name)) for name in hub.repos)
+    assert "Use ${aisync:secret:" in commit_files(hub.path(f"me/ai-tools-config{end}"))
+
+
+def with_servers(machine, choice, **values) -> None:
+    data = {name: {"command": "x", "env": {"PASS": value}} for name, value in values.items()}
+    machine.write(".claude.json", {"mcpServers": data})
+    for name in values:
+        choice(machine, f"claude/.claude.json > mcpServers > {name}")
+
+
+def to_portable(machine, place: str) -> None:
+    choose(machine, place, SyncClass.SYNC)
+
+
+@pytest.mark.parametrize("place", ["private", "machine"])
+@pytest.mark.parametrize("interactive", [True, False])
+def test_a_replaced_value_in_a_text_of_no_portable_item(one, two, hub, place, interactive):
+    with_servers(one, to_portable, db="long-tok-1", web="long-tok-1")
+    one.side().push(yes=True)
+    two.write(".claude/rules/own.md", "Use long-tok-2 here.\n")
+    with_servers(two, to_portable, web="long-tok-2")
+    if place == "private":
+        two.init("private")
+        to_private(two, OWN)
+    else:
+        choose(two, OWN, SyncClass.MACHINE)
+    two.answers = {"  > ": "r", "hidden": "long-tok-3"}
+    two.side().pull()
+    assert "long-tok-2" not in two.read(".claude.json")
+    two.interactive = interactive
+    if place == "private":
+        push_both(two)
+    else:
+        choose(two, OWN, SyncClass.SYNC)
+        two.side().push(yes=True)
+    assert_no_value(hub, "long-tok-2", "-private" if place == "private" else "")
+
+
+@pytest.mark.parametrize("value", ["long-tok-2", "zq7xk"])
+@pytest.mark.parametrize("noted", [True, False])
+def test_a_new_value_in_a_private_text_whose_setting_goes_away(one, two, hub, value, noted):
+    """With a portable note, the old value is still in use. Both values are secrets then."""
+    with_servers(one, to_portable, web="long-tok-1")
+    if noted:
+        one.write(".claude/rules/note.md", "Use long-tok-1 here.\n")
+    one.side().push(yes=True)
+    two.answers = {"hidden": "long-tok-1"}
+    two.side().pull()
+    two.init("private")
+    two.write(".claude/rules/own.md", "Use long-tok-1 here.\n")
+    to_private(two, OWN)
+    push_both(two)
+    with_servers(two, to_portable, web=value)
+    two.write(".claude/rules/own.md", f"Use {value} here.\n")
+    one.write(".claude.json", {"mcpServers": {}})
+    one.side().push(yes=True)
+    two.side().pull()
+    assert value not in two.read(".claude.json")
+    push_both(two)
+    assert_no_value(hub, value, "-private")
+
+
+def test_a_value_that_a_private_pull_replaces(one, two, hub):
+    one.init("private")
+    with_servers(one, to_private, db="long-tok-1", web="long-tok-1")
+    push_both(one)
+    two.init("private")
+    two.write(".claude/rules/own.md", "Use long-tok-2 here.\n")
+    with_servers(two, to_private, web="long-tok-2")
+    two.answers = {"  > ": "r", "hidden": "long-tok-3"}
+    for private in (False, True):
+        two.side(private).pull()
+    assert "long-tok-2" not in two.read(".claude.json")
+    push_both(two)
+    assert_no_value(hub, "long-tok-2", "")
+
+
+def test_a_waiting_name_that_the_other_repository_has(one, two, hub):
+    """No push of this machine sent the name, so its value there is a different one."""
+    with_servers(one, to_portable, db="long-tok-1")
+    for machine in (one, two):
+        machine.init("private")
+    push_both(one)
+    two.answers = {"  > ": "r", "hidden": "long-tok-1"}
+    two.side().pull()
+    with_servers(two, to_portable, db="long-tok-2")
+    one.write(".claude/rules/new.md", "Also long-tok-1 there.\n")
+    one.settings(model="opus", env={"DB_PASS_2": "long-other-1"})
+    to_private(one, "claude/settings.json > env > DB_PASS_2")
+    one.side().push(yes=True)
+    two.side().pull()
+    assert two.side().secrets.get("DB_PASS_2") == "long-tok-2"
+    one.side(True).push(yes=True)
+    two.side(True).pull(dry_run=True)
+    with_servers(two, to_portable, db="long-tok-3")
+    two.write(".claude/rules/own.md", "Use long-tok-2 here.\n")
+    to_portable(two, OWN)
+    two.side().push(yes=True)
+    one.answers = {"  > ": "r", "hidden": "typed-it"}
+    one.side().pull()
+    assert one.read(".claude/rules/own.md") == "Use typed-it here.\n"

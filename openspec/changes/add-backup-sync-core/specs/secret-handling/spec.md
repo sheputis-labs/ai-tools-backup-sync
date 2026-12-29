@@ -70,6 +70,34 @@ The system SHALL replace each secret with a named placeholder. It SHALL keep the
 - **WHEN** a pull replaces the value of a setting, and a text on this machine still has the old value
 - **THEN** the next push sends a placeholder in this text, and not the old value
 
+#### Scenario: New value whose setting another machine removes
+- **WHEN** the user replaces a secret on this machine and does not push it, a new text here has the new value, and a pull then removes the setting
+- **THEN** the machine stores the new value, and the next push sends a placeholder in the text
+
+#### Scenario: Name with an older value on other machines
+- **WHEN** a pull removes a setting with a new value that no push sent, and the user then gives this value to another setting
+- **THEN** the old name keeps its older value, the new value has a name of its own, and another machine asks for it
+
+#### Scenario: Text that arrives before a push of the new value
+- **WHEN** the user replaces a secret and does not push it, and a pull then brings a text with this secret
+- **THEN** the text gets the new value, and the machine stores the older value and the new one
+
+#### Scenario: Undo of such a pull
+- **WHEN** the user runs `aisync undo` after a pull that removed a setting with a new value, and then pulls again
+- **THEN** the pull offers the same change again, and shows no conflict
+
+#### Scenario: Name in an archive and in the repository
+- **WHEN** a restore stores a value that this machine had, and the repository uses the same name for another secret
+- **THEN** the next pull gives the stored value another name, and it asks for the value of the other secret
+
+#### Scenario: Replaced value in a text of the other repository
+- **WHEN** a pull of one repository replaces the value of a setting, and a text of the other repository on this machine still has the old value
+- **THEN** no push sends the old value to one of the two repositories
+
+#### Scenario: Value that a restore replaces
+- **WHEN** a restore from an archive replaces the value of a setting, and a text on this machine still has the old value
+- **THEN** the next push sends a placeholder in this text, and a guest machine does not store the old value
+
 #### Scenario: Two secrets whose names end in a number
 - **WHEN** this machine has one value for `PASS_1` and `PASS_2`, and the user changes only the indentation of the lines that have them
 - **THEN** each line keeps its own placeholder
