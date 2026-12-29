@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher, get_close_matches
@@ -923,6 +923,8 @@ def unique_names(
     foreign: Callable[[Secret, str], bool] = lambda secret, name: False,
     renamed: Mapping[str, str] = {},
     there: Mapping[tuple[str, tuple[str, ...]], str] = {},
+    spare: Collection[str] = (),
+    placed: Mapping[tuple[str, tuple[str, ...]], str] = {},
 ) -> tuple[list[Secret], dict[str, str]]:
     """The same value gets one name. Different values never share a name.
 
@@ -932,10 +934,14 @@ def unique_names(
     comes from this place, and the old value gets another name. The second result holds the old
     and the new name of such a value. `foreign` tells if the repository has a name at other places
     only. Then another machine knows another value for it. `renamed` holds the names that another
-    machine already gave to earlier values. `there` holds places whose name is sure.
+    machine already gave to earlier values. `there` holds places whose name is sure. `spare` holds
+    names that only this machine knows, so the name of a place wins over them, and also another
+    name with the same value. `placed` holds the names in the repository or in an archive. After a
+    restore, only they tell the name of a place.
     """
-    by_value = {value: name for name, value in known.items()}
+    by_value = {known[name]: name for name in sorted(known, key=lambda name: name not in spare)}
     names, earlier, changed = set(in_use), {}, set()
+    waiting = sorted(set(spare) - set(before.values()))
     found = sorted(found, key=lambda s: (s.item.file, s.key, s.name))
 
     def free(secret: Secret, name: str, others: set[str]) -> str:
@@ -946,7 +952,8 @@ def unique_names(
 
     for secret in found:
         name = before.get((secret.item.file, secret.key))
-        if not name or secret.value in by_value or name in changed:
+        other = by_value.get(secret.value)
+        if not name or (other and other not in spare) or name in changed:
             continue
         old = known.get(name)
         if name not in names:
@@ -956,8 +963,10 @@ def unique_names(
         elif name == secret.name and old is not None:
             changed.add(name)
             new = renamed.get(name, name)
-            taken = new == name or new in names or new in known
-            earlier[name] = free(secret, name, {*names, *known}) if taken else new
+            if new == name or new in names or new in known:
+                same = (n for n in waiting if known.get(n) == old)
+                new = next(same, "") or free(secret, name, {*names, *known})
+            earlier[name] = new
             names.add(earlier[name])
             by_value |= {secret.value: name, old: earlier[name]}
     result = []
@@ -968,6 +977,13 @@ def unique_names(
         name = secret.name if same else by_value.get(secret.value)
         if place in there:
             name = there[place]
+            names.add(name)
+        elif (
+            name in spare
+            and (own := placed.get(place, "")) in known
+            and own not in {*names, *spare}
+        ):
+            name = by_value[secret.value] = own
             names.add(name)
         if name is None:
             name = free(secret, secret.name, names)
@@ -1030,6 +1046,7 @@ class Other:
     remote: State = field(default_factory=State)  # the repository of the items in the scan
     # The old and the new names of values here whose name another machine took.
     freed: dict[str, str] = field(default_factory=dict)
+    unsent: set[str] = field(default_factory=set)  # names that no push sent
 
 
 @dataclass
@@ -1190,7 +1207,7 @@ def _named(
     other: Other,
 ) -> list[Secret]:
     here: dict[tuple[str, tuple[str, ...]], list[str]] = {}
-    before, there = {}, {}
+    before, there, placed = {}, {}, {}
     for secret in found:
         place = (secret.item.file, secret.key)
         here.setdefault(place, []).append(secret.value)
@@ -1198,7 +1215,8 @@ def _named(
             before[place] = name
         # The value had this name until another machine took it. If that machine has the same
         # item, the name is right here.
-        name = _whole(_before(secret.item, other.remote).get(secret.key, ""))
+        if name := _whole(_before(secret.item, other.remote).get(secret.key, "")):
+            placed[place] = name
         if name in other.freed and known.get(other.freed[name]) == secret.value:
             there[place] = name
     values = {secret.value for secret in found}
@@ -1251,7 +1269,9 @@ def _named(
         return name in other.names and not any(name in needed(text) for text in texts)
 
     renamed = new_names(base, other.remote)
-    secrets, result.earlier = unique_names(found, known, in_use, before, foreign, renamed, there)
+    spare = {other.freed.get(name, name) for name in other.unsent} - other.names
+    names = (before, foreign, renamed, there, spare, placed)
+    secrets, result.earlier = unique_names(found, known, in_use, *names)
     listed = {secret.name for secret in secrets}
     kept = [
         Secret(new, piece.item, piece.key, known[old], EARLIER)

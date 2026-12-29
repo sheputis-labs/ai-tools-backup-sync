@@ -20,7 +20,7 @@ from test_low_findings import (
 )
 from test_low_review import SHORT, servers, short, with_value  # noqa: F401
 from test_second_review import silent, tree
-from test_sync import box, history, origin, pair  # noqa: F401
+from test_sync import Box, box, history, origin, pair  # noqa: F401
 
 from aisync import cli
 from aisync.content import Piece
@@ -30,11 +30,13 @@ from aisync.repository import BehindError, Repository, RepositoryError
 from aisync.resolve import resolve
 from aisync.secrets import (
     Lines,
+    Secret,
     _one_secret,
     _secret_number,
     plain_now,
     same_but_secret,
     same_lines,
+    unique_names,
 )
 from aisync.sync import SyncError
 
@@ -309,8 +311,12 @@ def test_a_renamed_skill_that_another_machine_changed(
 MINE = "claude/settings.json > env > DB_TOKEN"
 
 
-def stopped_push(machine, monkeypatch) -> None:
-    def refused(*_):
+def stopped_push(machine, monkeypatch, arrives: bool = False) -> None:
+    publish = Repository.publish
+
+    def refused(*args):
+        if arrives:
+            publish(*args)
         raise BehindError
 
     with monkeypatch.context() as patch:
@@ -1400,3 +1406,673 @@ def test_a_folder_in_the_second_name_has_two_names_too(box, origin, folder):  # 
     mac.write(f"{place}/TOOL/Refs/b.md", "from the Mac\n")
     mac.push()
     assert tree(origin)[f"{base}/tool/refs/b.md"] == b"from the Mac\n"
+
+
+# 14.23: a pull takes away a value that no push sent.
+
+
+@pytest.mark.parametrize("synced", [True, False])
+@pytest.mark.parametrize("change", ["server", "secret"])
+@pytest.mark.parametrize("quiet", [True, False])
+def test_a_new_password_whose_setting_goes_away(pair, origin, synced, change, quiet):  # noqa: F811
+    one, two = start(pair, TOKEN)
+    with_token(two, "long-tok-2")
+    if synced:
+        two.write(NOTE, "Use long-tok-2 here.\nMore text.\n")
+    two.write(".claude/rules/second.md", "Also long-tok-2 there.\n")
+    servers(one, **({} if change == "server" else {"db": {"env": {"MODE": "fast"}}}))
+    one.push()
+    two.pull()
+    assert "long-tok-2" not in two.read(".claude.json")
+    if quiet:
+        silent(two)
+    two.push(yes=True)
+    assert b"long-tok-2" not in history(origin)
+    # Other machines know the old value for the name, so the new value gets a name of its own.
+    note = token("DB_TOKEN_2") if synced else token("DB_TOKEN")
+    assert (
+        tree(origin)["base/claude/rules/second.md"].decode()
+        == f"Also {token('DB_TOKEN_2')} there.\n"
+    )
+    assert tree(origin)[STORED].decode() == f"Use {note} here.\nMore text.\n"
+    assert two.engine().secrets.all() == {"DB_TOKEN": TOKEN, "DB_TOKEN_2": "long-tok-2"}
+    one.answers = {"hidden": "typed-it"}
+    one.pull()
+    assert one.read(NOTE) == f"Use {'typed-it' if synced else TOKEN} here.\nMore text.\n"
+    assert one.read(".claude/rules/second.md") == "Also typed-it there.\n"
+
+
+def test_a_new_password_that_no_text_has(pair, origin):  # noqa: F811
+    """The old one is in a note, so it keeps its name, and no other machine gets a question."""
+    one, two = start(pair, TOKEN)
+    with_token(two, "long-tok-2")
+    servers(one)
+    one.push()
+    two.pull()
+    assert two.engine().secrets.all() == {"DB_TOKEN": TOKEN, "DB_TOKEN_2": "long-tok-2"}
+    assert two.push().written == []
+    # Another machine uses the name that waits here, for another secret.
+    servers(one, db={"env": {"TOKEN": "long-one-1", "TOKEN_2": "long-one-2"}})
+    one.push()
+    two.pull()
+    assert two.json(".claude.json")["mcpServers"]["db"]["env"]["TOKEN_2"] == "typed-it"
+    two.write(".claude/rules/second.md", "Also long-tok-2 there.\n")
+    two.push()
+    assert b"long-tok-2" not in history(origin)
+
+
+@pytest.mark.parametrize("guest", [False, True])
+def test_a_value_that_a_restore_replaces(pair, origin, guest):  # noqa: F811
+    one, two = pair
+    servers(one, db={"env": {"PASS": TOKEN}}, web={"env": {"PASS": TOKEN}})
+    one.write(".claude/rules/second.md", f"Also {TOKEN} there.\n")
+    content = one.engine().export()
+    servers(two, web={"env": {"PASS": "long-tok-2"}})
+    two.write(NOTE, "Use long-tok-2 here.\n")
+    two.answers = {"  > ": "r", "hidden": "long-tok-3"}
+    engine = two.engine()
+    engine.store.guest = guest
+    engine.restore(content)
+    assert "long-tok-2" not in two.read(".claude.json")
+    assert ("long-tok-2" in engine.secrets.all().values()) is not guest
+    if not guest:
+        two.push(yes=True)
+        assert b"long-tok-2" not in history(origin)
+
+
+def test_a_value_in_a_text_that_a_restore_brings(pair, origin):  # noqa: F811
+    one, two = pair
+    with_token(one)
+    one.write(NOTE, f"Use {TOKEN} here.\n")
+    content = one.engine().export()
+    with_token(two, "long-tok-2")
+    two.engine().restore(content)
+    assert two.read(NOTE) == "Use long-tok-2 here.\n"
+    with_token(two, "long-tok-3")
+    two.push(yes=True)
+    assert b"long-tok-2" not in history(origin)
+
+
+# The value that a pull takes away must not get a name that has another value elsewhere.
+
+
+@pytest.mark.parametrize("name", ["TOKEN", "TOKEN_1"])
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_second_server_with_the_new_password(pair, name, when):  # noqa: F811
+    one, two = pair
+    servers(one, db={"env": {name: TOKEN}})
+    one.push()
+    two.answers = {"hidden": TOKEN}
+    two.pull()
+    new = {"env": {name: "long-tok-2"}}
+    servers(two, db=new, **({"web": new} if when == "before" else {}))
+    servers(one)
+    one.push()
+    two.pull()
+    servers(two, web=new)
+    two.push()
+    one.answers = {"hidden": "typed-it"}
+    one.pull()
+    assert one.json(".claude.json")["mcpServers"]["web"]["env"][name] == "typed-it"
+
+
+def test_a_setting_that_comes_back(pair):  # noqa: F811
+    one, two = pair
+    with_token(one)
+    one.push()
+    two.answers = {"hidden": TOKEN}
+    two.pull()
+    with_token(two, "long-tok-2")
+    servers(one)
+    one.push()
+    two.pull()
+    with_token(one)
+    one.push()
+    two.answers = {"hidden": "typed-it"}
+    two.pull()
+    assert two.json(".claude.json")["mcpServers"]["db"]["env"]["TOKEN"] == TOKEN
+
+
+@pytest.mark.parametrize("noted", [True, False])
+def test_undo_after_a_pull_that_takes_a_new_password(pair, noted):  # noqa: F811
+    """The next pull offers the same change again, and it is no conflict."""
+    one, two = pair
+    with_token(one)
+    if noted:
+        one.write(NOTE, f"Use {TOKEN} here.\n")
+    one.push()
+    two.answers = {"hidden": TOKEN}
+    two.pull()
+    with_token(two, "long-tok-2")
+    servers(one)
+    one.push()
+    two.answers = {"  > ": "s"}
+    for _ in range(2):
+        two.pull()
+        assert "db" not in two.read(".claude.json") and "both sides" not in two.text
+        assert two.engine().secrets.all() == {"DB_TOKEN": TOKEN, "DB_TOKEN_2": "long-tok-2"}
+        two.engine().undo()
+        assert two.json(".claude.json")["mcpServers"]["db"]["env"]["TOKEN"] == "long-tok-2"
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_a_restored_value_whose_name_the_repository_uses(box, origin, late):  # noqa: F811
+    """The repository uses the name for another secret, so this machine asks for its value."""
+    one, three = box("one"), box("three")
+    three.settings(model="opus")
+    servers(three, db={"env": {"PASS": TOKEN}})
+    three.write(NOTE, f"Use {TOKEN} here.\n")
+    content = three.engine().export()
+    two = box("two")
+    two.settings(model="opus")
+    one.settings(model="opus")
+    one.push()
+    if not late:
+        two.pull()
+    servers(two, db={"env": {"PASS": "long-tok-2"}})
+    two.engine().restore(content)
+    assert two.engine().secrets.all() == {"DB_PASS": "long-tok-2"}
+    one.settings(env={"DB_PASS": "long-one-1"})
+    choose(one, "claude/settings.json > env > DB_PASS", SyncClass.SYNC)
+    one.push()
+    two.answers = {"hidden": "typed-it"}
+    two.pull()
+    assert two.json(".claude/settings.json")["env"]["DB_PASS"] == "typed-it"
+    two.push()
+    text = tree(origin)["base/claude/.claude.json"].decode()
+    assert token("DB_PASS_2") in text and token("DB_PASS") not in text
+
+
+def test_a_second_setup_and_a_name_of_the_archive(tmp_path):
+    """The archive has the name `DB_PASS_2` for the old password. The new one gets another."""
+    one, two = Box(tmp_path / "one"), Box(tmp_path / "two")
+    for machine, value in ((one, TOKEN), (two, "long-tok-0")):
+        machine.settings(model="opus")
+        servers(machine, db={"env": {"PASS": value}})
+    one.write(NOTE, f"Use {TOKEN} here.\n")
+
+    def setup():
+        engine = two.engine()
+        engine.install(engine.open_archive(one.engine().export()), setup=True)
+
+    two.answers = {"  > ": "r", "hidden": "typed-it"}
+    setup()
+    store = one.engine().secrets
+    store.put("DB_PASS", "long-tok-3")
+    store.put("DB_PASS_2", TOKEN)
+    servers(one)
+    servers(two, db={"env": {"PASS": "long-tok-2"}})
+    setup()
+    stored = two.engine().secrets.all()
+    assert "long-tok-2" in stored.values() and stored.get("DB_PASS_2") != "long-tok-2"
+
+
+def test_a_stop_while_a_pull_writes(pair, origin, monkeypatch):  # noqa: F811
+    one, two = start(pair, TOKEN)
+    with_token(two, "long-tok-2")
+    two.write(".claude/rules/second.md", "Also long-tok-2 there.\n")
+    servers(one)
+    one.push()
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr("aisync.sync.Engine._after_write", stop)
+        with pytest.raises(KeyboardInterrupt):
+            two.pull()
+    assert "long-tok-2" not in two.read(".claude.json")
+    two.pull()
+    two.push()
+    assert b"long-tok-2" not in history(origin)
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_note_and_a_second_server_with_the_new_password(pair, known, when):  # noqa: F811
+    """The second server keeps its password on the other machine, or that machine asks."""
+    one, two = pair
+    env = {"db": {"env": {"PASS": TOKEN}}, "web": {"env": {"PASS": "long-web-1"}}}
+    servers(one, **(env if known else {"db": env["db"]}))
+    one.write(NOTE, f"Use {TOKEN} here.\n")
+    one.push()
+    answers = iter(["long-tok-1", "long-web-2"])
+    two.answers = {"  > ": "l"}
+    engine = two.engine()
+    engine.ask_hidden = lambda prompt: next(answers)
+    engine.pull()
+    new = {"env": {"PASS": "long-tok-2"}}
+    web = {"web": {"env": {"PASS": "long-web-2"}}} if known else {}
+    servers(two, db=new, **({"web": new} if when == "before" else web))
+    two.write(NOTE, "Use long-tok-2 here.\n")
+    servers(one, **({"web": env["web"]} if known else {}))
+    one.push()
+    two.pull()
+    servers(two, web=new)
+    two.push()
+    one.answers = {"hidden": "typed-it", "  > ": "l"}
+    one.pull()
+    password = one.json(".claude.json")["mcpServers"]["web"]["env"]["PASS"]
+    assert password == ("long-web-1" if known else "typed-it")
+
+
+@pytest.mark.parametrize(("way", "noted"), [("pull", True), ("pull", False), ("restore", False)])
+def test_a_new_password_in_a_text_that_arrives(pair, origin, way, noted):  # noqa: F811
+    """The store has the older value. Then the user changes the password again."""
+    one, two = pair
+    with_token(one)
+    if noted:
+        one.write(NOTE, f"Use {TOKEN} here.\n")
+    one.push()
+    two.answers = {"hidden": TOKEN, "  > ": "l"}
+    two.pull()
+    with_token(two, "long-tok-2")
+    one.write(".claude/rules/second.md", f"Also {TOKEN} there.\n")
+    if way == "pull":
+        one.push()
+        two.pull()
+    else:
+        two.engine().restore(one.engine().export())
+    assert two.read(".claude/rules/second.md") == "Also long-tok-2 there.\n"
+    with_token(two, "long-tok-3")
+    two.push(yes=True)
+    assert b"long-tok-2" not in history(origin)
+    values = [TOKEN, "long-tok-2", "long-tok-3"] if noted else ["long-tok-2", "long-tok-3"]
+    assert sorted(two.engine().secrets.all().values()) == values
+
+
+def test_a_new_name_that_a_setting_here_has(pair, origin):  # noqa: F811
+    """No push sent the setting, so only the analysis knows its name."""
+    one, two = pair
+    with_token(one)
+    one.push()
+    two.answers = {"hidden": TOKEN, "  > ": "l"}
+    two.pull()
+    with_token(two, "long-tok-2")
+    two.settings(env={"DB_TOKEN_2": "long-other-1"})
+    choose(two, "claude/settings.json > env > DB_TOKEN_2", SyncClass.SYNC)
+    servers(one)
+    one.push()
+    two.pull()
+    two.push(yes=True)
+    two.write(".claude/rules/second.md", "Also long-tok-2 there.\n")
+    two.push(yes=True)
+    assert b"long-tok-2" not in history(origin) and b"long-other-1" not in history(origin)
+
+
+# A pull never writes over a stored value.
+
+
+@pytest.fixture
+def renamed(pair):  # noqa: F811
+    """Machine two has a new password that no push sent. Then a text with this secret arrives."""
+    one, two = pair
+    servers(one, db={"env": {"PASS": TOKEN}}, web={"env": {"PASS": "long-web-1"}})
+    one.push()
+    answers = iter([TOKEN, "long-web-1"])
+    engine = two.engine()
+    engine.ask_hidden = lambda prompt: next(answers)
+    engine.pull()
+    two.write(".claude/rules/own.md", f"Mine {TOKEN} here.\n")
+    choose(two, "claude/rules/own.md", SyncClass.MACHINE)
+    two.answers = one.answers = {"  > ": "l", "hidden": "typed-it"}
+
+    def change(**values):
+        servers(two, **{name: {"env": {"PASS": value}} for name, value in values.items()})
+        one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+        one.push()
+        two.pull()
+        assert two.read(".claude/rules/new.md") == "Also long-tok-2 there.\n"
+        assert two.engine().secrets.get("DB_PASS") == TOKEN
+
+    return one, two, change
+
+
+def test_the_old_password_in_a_text_that_syncs_later(renamed, origin):  # noqa: F811
+    _, two, change = renamed
+    change(db="long-tok-2", web="long-web-1")
+    choose(two, "claude/rules/own.md", SyncClass.SYNC)
+    two.push()
+    assert TOKEN.encode() not in history(origin)
+    assert b"Mine $" in tree(origin)["base/claude/rules/own.md"]
+
+
+def test_a_new_server_after_a_text_arrived(renamed):
+    one, two, change = renamed
+    change(db="long-tok-2", web="long-web-1")
+    servers(one, web={"env": {"PASS": "long-web-1"}})
+    one.push()
+    two.pull()
+    servers(two, web={"env": {"PASS": "long-web-1"}}, api={"env": {"PASS": "long-tok-2"}})
+    two.push()
+    one.pull()
+    data = one.json(".claude.json")["mcpServers"]
+    assert {n: s["env"]["PASS"] for n, s in data.items()} == {
+        "web": "long-web-1",
+        "api": "typed-it",
+    }
+
+
+def test_the_second_setting_keeps_its_name(renamed):
+    one, two, change = renamed
+    change(db="long-tok-2", web="long-tok-2")
+    servers(two, db={"env": {"PASS": "long-tok-3"}}, web={"env": {"PASS": "long-tok-2"}})
+    two.push()
+    one.pull()
+    assert one.json(".claude.json")["mcpServers"]["web"]["env"]["PASS"] == "long-web-1"
+
+
+def test_a_restore_keeps_the_stored_value(pair, origin):  # noqa: F811
+    one, two = pair
+    with_token(one)
+    one.push()
+    two.answers = {"hidden": TOKEN, "  > ": "l"}
+    two.pull()
+    with_token(two, "long-tok-2")
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    two.engine().restore(one.engine().export())
+    servers(one)
+    one.push()
+    two.pull()
+    one.write(NOTE, f"Use {TOKEN} here.\n")
+    one.push()
+    two.answers = {"hidden": "typed-it", "  > ": "l"}
+    two.pull()
+    assert "Another machine uses the name" not in two.text
+    assert two.read(NOTE) == f"Use {TOKEN} here.\n"
+    two.push()
+    assert b"long-tok-2" not in history(origin)
+
+
+def test_two_names_with_one_value(pair, origin):  # noqa: F811
+    """After the push, the name of the repository wins. No name changes for other machines."""
+    one, two = pair
+    servers(one, db={"env": {"PASS": TOKEN}})
+    one.push()
+    two.answers = one.answers = {"hidden": TOKEN, "  > ": "l"}
+    two.pull()
+    servers(two, db={"env": {"PASS": "long-tok-2"}})
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    assert two.push().written == []
+    assert two.engine().secrets.all() == {"DB_PASS": "long-tok-2", "DB_PASS_2": "long-tok-2"}
+    servers(two, db={"env": {"PASS": "long-tok-2"}}, web={"env": {"PASS": "long-tok-2"}})
+    two.push()
+    assert "DB_PASS_2" not in tree(origin)["base/claude/.claude.json"].decode()
+    assert two.push().written == []
+
+
+@pytest.mark.parametrize("pushed", [True, False])
+@pytest.mark.parametrize("change", ["text", "setting"])
+def test_another_machine_gives_the_waiting_name_to_its_old_password(pair, pushed, change):  # noqa: F811
+    """The value that waits is not the one of the other machine, so this machine asks."""
+    one, two = pair
+    servers(one, db={"env": {"PASS": TOKEN}})
+    one.push()
+    two.answers = {"hidden": TOKEN, "  > ": "r"}
+    two.pull()
+    servers(two, db={"env": {"PASS": "long-tok-2"}})
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    assert two.engine().secrets.get("DB_PASS_2") == "long-tok-2"
+    if pushed:
+        two.push()
+    servers(two, db={"env": {"PASS": "long-tok-3"}})
+    two.write(".claude/rules/new.md", "Also long-tok-3 there.\n")
+    if change == "setting":
+        servers(one)
+        one.push()
+    servers(one, db={"env": {"PASS": "long-tok-4"}})
+    one.push()
+    two.answers = {"hidden": "typed-it", "  > ": "r"}
+    two.pull()
+    text = two.read(".claude/rules/new.md")
+    password = two.json(".claude.json")["mcpServers"]["db"]["env"]["PASS"]
+    if change == "text":
+        assert (text, password) == ("Also typed-it there.\n", "long-tok-3")
+    else:  # the old password keeps the name, and the setting has the new name
+        assert (text, password) == ("Also long-tok-3 there.\n", "typed-it")
+
+
+def test_one_question_for_one_password(pair):  # noqa: F811
+    """The waiting name gets the earlier value. A second name brings a second question."""
+    one, two = pair
+    servers(one, db={"env": {"PASS": TOKEN}})
+    one.push()
+    two.answers = {"hidden": TOKEN, "  > ": "l"}
+    two.pull()
+    servers(two, db={"env": {"PASS": "long-tok-2"}})
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    two.push()
+    servers(two, db={"env": {"PASS": "long-tok-3"}})
+    two.push()
+    assert two.engine().secrets.all() == {"DB_PASS": "long-tok-3", "DB_PASS_2": "long-tok-2"}
+    two.write(NOTE, "Use long-tok-2 here.\n")
+    two.push()
+    typed = iter(["typed-it", "typed-again"])
+    engine = one.engine()
+    engine.ask_hidden = lambda prompt: next(typed)
+    engine.pull()
+    assert one.read(NOTE) == "Use typed-it here.\n"
+    assert one.read(".claude/rules/new.md") == "Also typed-it there.\n"
+
+
+@pytest.fixture
+def waiting(pair):  # noqa: F811
+    """Machine two changed its password. Then a text arrived, so the new password has a name that
+    waits for a push."""
+    one, two = pair
+    servers(one, db={"env": {"PASS": TOKEN}})
+    one.push()
+    two.answers = one.answers = {"hidden": TOKEN, "  > ": "r"}
+    two.pull()
+    servers(two, db={"env": {"PASS": "long-tok-2"}})
+    return one, two
+
+
+def test_the_same_line_in_two_texts(waiting):
+    """The push gives the line in the text of machine two the old name, so the waiting name has
+    no place."""
+    one, two = waiting
+    two.write(".claude/rules/own.md", "New long-tok-2 text.\n")
+    one.write(".claude/rules/new.md", f"New {TOKEN} text.\n")
+    one.push()
+    two.pull()
+    two.push()
+    one.pull()
+    servers(two, db={"env": {"PASS": "long-tok-3"}})
+    for name in ("own", "new"):
+        two.write(f".claude/rules/{name}.md", "New long-tok-3 text.\n")
+    servers(one, db={"env": {"PASS": "long-tok-4"}})
+    one.push()
+    two.answers = {"hidden": "typed-it", "  > ": "r"}
+    two.pull()
+    for name in ("own", "new"):
+        assert two.read(f".claude/rules/{name}.md") == "New typed-it text.\n"
+
+
+def test_an_archive_without_a_text_of_the_repository(waiting):
+    one, two = waiting
+    archive = one.engine().export()
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    servers(two, db={"env": {"PASS": "long-tok-3"}})
+    two.write(".claude/rules/new.md", "Also long-tok-3 there.\n")
+    two.engine().restore(archive)
+    servers(two, db={"env": {"PASS": "long-tok-5"}})
+    two.write(".claude/rules/new.md", "Also long-tok-5 there.\n")
+    servers(one, db={"env": {"PASS": "long-tok-4"}})
+    one.push()
+    two.answers = {"hidden": "typed-it", "  > ": "r"}
+    two.pull()
+    assert two.read(".claude/rules/new.md") == "Also typed-it there.\n"
+
+
+@pytest.mark.parametrize("pushed", [True, False])
+@pytest.mark.parametrize("change", ["old text", "new text", "both have", "server"])
+def test_a_push_that_stops_with_a_waiting_name(waiting, origin, monkeypatch, pushed, change):  # noqa: F811
+    """The push arrived, so the next pull finds its own name and asks nothing."""
+    one, two = waiting
+    if change == "old text":
+        two.write(".claude/rules/own.md", "Mine long-tok-2 here.\n")
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    if change == "new text":
+        two.write(".claude/rules/own.md", "Mine long-tok-2 here.\n")
+    if pushed:
+        two.push()
+    web = {"web": {"env": {"PASS": "long-tok-2"}}} if change == "server" else {}
+    servers(two, db={"env": {"PASS": "long-tok-3"}}, **web)
+    stopped_push(two, monkeypatch, arrives=True)
+    two.answers, two.questions = {}, []
+    two.said.clear()
+    result = two.pull()
+    assert (result.left, two.questions) == ({}, [])
+    assert "Another machine uses the name" not in two.text
+    two.push()
+    assert b"long-tok-2" not in history(origin) and b"long-tok-3" not in history(origin)
+    assert set(two.engine().secrets.all().values()) - {TOKEN} == {"long-tok-2", "long-tok-3"}
+
+
+def test_a_waiting_name_that_a_place_had():
+    """The earlier value does not take a name that another place keeps."""
+    items = [Item("claude", f"{name}.json", SyncClass.SYNC) for name in "ab"]
+    found = [
+        Secret(name, item, ("PASS",), value)
+        for name, item, value in zip(
+            ("DB_PASS", "DB_PASS_2"), items, ("new-1", "new-2"), strict=True
+        )
+    ]
+    known = {"DB_PASS": "old", "DB_PASS_2": "old"}
+    before = {(s.item.file, s.key): s.name for s in found}
+    result, earlier = unique_names(found, known, known, before, spare={"DB_PASS_2"})
+    values = [(s.name, s.value) for s in result] + [(name, "old") for name in earlier.values()]
+    assert len({name for name, _ in values}) == len(set(values))
+
+
+@pytest.mark.parametrize("pushed", [True, False])
+@pytest.mark.parametrize("again", [True, False])
+@pytest.mark.parametrize("new", ["long-tok-3", "long-tok-2-b"])
+def test_a_push_that_does_not_arrive_with_a_waiting_name(waiting, monkeypatch, pushed, again, new):
+    """Then the user changes the text, and another machine takes the name at the same place."""
+    one, two = waiting
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    if pushed:
+        two.push()
+    servers(two, db={"env": {"PASS": new}})
+    stopped_push(two, monkeypatch)
+    two.write(".claude/rules/new.md", f"Also {new} there.\n")
+    if again:
+        two.write(".claude/rules/plain.md", "Plain text.\n")
+        stopped_push(two, monkeypatch)
+    servers(one, db={"env": {"PASS": "long-tok-4"}})
+    one.push()
+    two.answers = {"hidden": "typed-it", "  > ": "r"}
+    two.pull()
+    assert two.read(".claude/rules/new.md") == "Also typed-it there.\n"
+
+
+@pytest.mark.parametrize("pushed", [True, False])
+def test_a_new_text_with_the_password_of_a_setting(waiting, origin, pushed):  # noqa: F811
+    """The setting has the value now, so its name wins, and no machine is asked."""
+    one, two = waiting
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    if pushed:
+        two.push()
+    two.write(".claude/rules/own.md", "Mine long-tok-2 here.\n")
+    two.push()
+    own = tree(origin)["base/claude/rules/own.md"].decode()
+    assert own == "Mine ${aisync:secret:DB_PASS} here.\n"
+    one.answers = {"hidden": "typed-it"}
+    one.pull()
+    assert one.read(".claude/rules/own.md") == f"Mine {TOKEN} here.\n"
+
+
+@pytest.mark.parametrize("source", ["one", "two"])
+@pytest.mark.parametrize("answer", ["l", "r"])
+def test_a_restore_while_a_name_waits(waiting, source, answer):
+    """The setting has the same name in the archive, so there is no conflict."""
+    one, two = waiting
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    archive = (one if source == "one" else two).engine().export()
+    two.answers, two.questions = {"hidden": "typed-it", "  > ": answer}, []
+    two.engine().restore(archive)
+    assert "  > " not in two.questions
+    assert two.json(".claude.json")["mcpServers"]["db"]["env"]["PASS"] == "long-tok-2"
+    assert two.read(".claude/rules/new.md") == "Also long-tok-2 there.\n"
+    two.push()
+    one.answers = {}
+    one.pull()
+    assert one.json(".claude.json")["mcpServers"]["db"]["env"]["PASS"] == TOKEN
+
+
+def test_a_setting_that_comes_back_while_a_name_waits(waiting):
+    """Another machine can have the old password for the old name, so it is asked."""
+    one, two = waiting
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    servers(one)
+    one.push()
+    two.pull()
+    servers(two, db={"env": {"PASS": "long-tok-2"}})
+    two.push()
+    one.answers = {"hidden": "typed-it", "  > ": "r"}
+    one.pull()
+    assert one.json(".claude.json")["mcpServers"]["db"]["env"]["PASS"] == "typed-it"
+
+
+@pytest.mark.parametrize("source", ["one", "two"])
+def test_a_restore_of_a_setting_with_a_number_in_its_name(pair, source):  # noqa: F811
+    """The archive tells which name the setting has."""
+    one, two = pair
+    place = "claude/settings.json > env > DB_PASS"
+    values = {one: (TOKEN, "long-env-1"), two: ("long-tok-2", "long-env-2")}
+    for machine in (one, two):
+        servers(machine, db={"env": {"PASS": TOKEN}})
+        machine.settings(env={"DB_PASS": "long-env-1"})
+        choose(machine, place, SyncClass.SYNC)
+        machine.answers = {"hidden": "typed-it", "  > ": "l"}
+    one.push()
+    two.pull()
+    servers(two, db={"env": {"PASS": values[two][0]}})
+    two.settings(env={"DB_PASS": values[two][1]})
+    one.write(".claude/rules/new.md", "Also long-env-1 there.\n")
+    one.push()
+    two.pull()
+    assert "long-env-2" in two.engine().secrets.all().values()
+    archive = (one if source == "one" else two).engine().export()
+    two.answers, two.questions = {"hidden": "typed-it", "  > ": "r"}, []
+    two.engine().restore(archive)
+    assert "  > " not in two.questions
+    assert two.json(".claude/settings.json")["env"]["DB_PASS"] == "long-env-2"
+    assert two.read(".claude/rules/new.md") == "Also long-env-2 there.\n"
+
+
+def test_the_only_setting_comes_back_while_a_name_waits(waiting):
+    """The last sync has no secret then, but the other machine still has the old password."""
+    one, two = waiting
+    one.write(".claude/rules/new.md", f"Also {TOKEN} there.\n")
+    one.push()
+    two.pull()
+    servers(one)
+    (one.home / ".claude/rules/new.md").unlink()
+    one.push()
+    two.pull()
+    servers(two, db={"env": {"PASS": "long-tok-2"}})
+    two.push()
+    one.answers = {"hidden": "typed-it", "  > ": "r"}
+    one.pull()
+    assert one.json(".claude.json")["mcpServers"]["db"]["env"]["PASS"] == "typed-it"

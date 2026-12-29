@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -26,7 +26,7 @@ from .before import FOLDER, Before
 from .checks import BUNDLED_FONTS, front_matter, older, programs_of, server_id
 from .claude import EVERYWHERE, HERDR_INSTALL, marketplaces
 from .connect import GUEST, check_repository
-from .content import Piece
+from .content import Piece, pieces
 from .documents import numbers, parse, readable, strings
 from .findings import Finding, Severity
 from .fonts import named_fonts
@@ -133,6 +133,7 @@ class View:
     merged: Merged
     side: Side
     freed: dict[str, str]  # the old and the new names of values that this machine stored
+    archive: bool = False  # the remote side is an archive, and not the repository
 
 
 @dataclass
@@ -260,7 +261,12 @@ class Engine:
         return {
             "base": base,
             "theirs": theirs.mine if self.store.connections.get("private") else lambda _: False,
-            "other": Other(base=self._their_state(), names=_names_in(*trees), remote=remote.state),
+            "other": Other(
+                base=self._their_state(),
+                names=_names_in(*trees),
+                remote=remote.state,
+                unsent=set(self.secrets.unsent),
+            ),
         }
 
     def _json(self, file: Path) -> dict:
@@ -332,6 +338,9 @@ class Engine:
         )
         # The live value wins over the stored one.
         known |= {s.name: s.value for s in report.secrets}
+        # If two names have one value, a text gets the last one, and other machines know that one.
+        waiting = {freed.get(name, name) for name in facts["other"].unsent} - facts["other"].names
+        known = dict(sorted(known.items(), key=lambda entry: entry[0] not in waiting))
         values = Values.of(self.machine, self.store, known)
         local = capture(
             self.machine,
@@ -364,7 +373,8 @@ class Engine:
             else:
                 merged.state.take(State(), unit)
                 merged.outgoing.append(unit)
-        return View(report, values, local, base, remote, merged, side, freed)
+        archive = source is not None
+        return View(report, values, local, base, remote, merged, side, freed, archive)
 
     def _free_names(
         self, known: dict[str, str], tree: Tree, remote: State, facts: Mapping[str, Any]
@@ -383,14 +393,28 @@ class Engine:
             places = [
                 (file, tuple(key)) for kind, file, key in noted["places"] if kind == self.kind
             ]
-            texts = (text for place in places for text in texts_of(remote, place))
-            if any(name in needed(text) for text in texts):
+            there = [p for p in places if any(name in needed(t) for t in texts_of(remote, p))]
+            if there and self._has_at(known[name], there, known.values()):
                 continue  # the push arrived, or both machines have this item
-            if places or name in _names_in(tree):
+            if places or not noted["places"] or name in _names_in(tree):
                 others = (f"{first_name(name)}_{number}" for number in itertools.count(2))
                 freed[name] = next(n for n in others if n not in known and n not in names)
                 known[freed[name]] = known.pop(name)
         return freed
+
+    def _has_at(self, value: str, places: Sequence[Address], known: Iterable[str]) -> bool:
+        """True if this machine has the value at one of these places now. After a push that did
+        not arrive, the user can change the text there. A `known` value can contain this one."""
+        longer = "|".join(re.escape(v) for v in known if value in v and v != value)
+        for item in (i for group in collect(self.machine).values() for i in group or ()):
+            area = (item.file, item.key)
+            if any(covers(area, place) or covers(place, area) for place in places):
+                for piece in pieces(self.machine, item):
+                    file = f"{item.file}/{piece.file}" if piece.file else item.file
+                    here = any(covers(place, (file, piece.key)) for place in places)
+                    if here and value in (re.sub(longer, "", piece.text) if longer else piece.text):
+                        return True
+        return False
 
     def _store_names(self, view: View) -> None:
         """Do in the store what `_free_names` found."""
@@ -808,6 +832,7 @@ class Engine:
         if market in wanted and target.get(market) is MISSING and extensions.names_in(target):
             wanted.remove(market)  # a plugin of this machine stays, and it needs the entry
             self._leave(result, view, target, base, market, "a plugin here needs it")
+        self._keep_replaced(view, wanted)
         before = self._sent_files()
         # After a stop during the write, the next command finds the named files with this record.
         pending = {"sent": sorted(before), "coming": sorted({file for file, _ in wanted})}
@@ -1101,6 +1126,8 @@ class Engine:
                     self.say("Items of an account or of one machine:")
                 view = engine.view(keep="local", side=side, source=tree, setup=setup)
                 part, base = engine._apply(view, yes, dry_run, only)
+                if not dry_run and not self.store.guest:  # a later push must know these values
+                    engine._keep_written(view, part.written)
                 if setup and not dry_run:
                     write_private(engine.synced_file, base.dump())
                 self.programs |= engine.programs
@@ -1809,6 +1836,9 @@ class Engine:
         earlier = {new: old for old, new in view.report.earlier.items()}
         names, before = _names_in(tree, other) | earlier.keys(), _names_in(old_tree, other)
         places: dict[str, list[Address]] | None = None
+        if waiting := self.secrets.unsent.keys():
+            places = _places(view.merged.state)
+            self.secrets.note_places(self.kind, {name: places.get(name, []) for name in waiting})
         for secret in view.report.secrets:
             name, stored = secret.name, self.secrets.get(secret.name)
             if stored != secret.value and (stored is not None or name in names):
@@ -1823,26 +1853,70 @@ class Engine:
         must know this value, also if the user changes the other item first. A new name of this
         machine waits for the push, because another machine can take it before."""
         texts = [text for unit in written for text in texts_of(view.merged.state, unit)]
+        arrived = {name for text in texts for name in needed(text)}
         # An item that both sides already had is not in `written`.
         here, there = view.local.state, view.remote.state
         both = (a for a in here.leaves() if equal(here.get(a), there.get(a)))
         texts += (text for address in both for text in _texts_at(here, address))
         names = {name for text in texts for name in needed(text)}
         names = (names & _names_in(view.remote.tree)) - set(view.report.earlier.values())
+        stored, places = self.secrets.all(), _places(view.merged.state)
         for secret in view.report.secrets:
-            if secret.name in names and self.secrets.get(secret.name) is None:
-                self._store(secret)
-        # A text here can still have a value that this pull replaced at its place.
-        places = _places(view.merged.state)
-        for secret in view.report.secrets:
-            name, address = secret.name, (secret.item.file, secret.key)
-            replaced = address not in places.get(name, ()) and any(
-                covers(unit, address) for unit in written
-            )
-            new = name not in _names_in(view.remote.tree) and self.secrets.get(name) is None
-            if replaced and new and name in places:
-                self.secrets.wait(name, self.kind, places[name])
-                self._store(secret)
+            if secret.name in names and secret.name not in stored:
+                self._keep(view, secret, names, places)
+        # A text that arrived has the value that is here now, and the store can have an older one.
+        found = (s for s in view.report.secrets if s.name in names & arrived & stored.keys())
+        self._keep_apart(view, [s for s in found if s.value not in stored.values()], places)
+
+    def _keep_replaced(self, view: View, wanted: Iterable[Address]) -> None:
+        """A text can still have a value that the plan takes away from its place, also in the other
+        repository, or in an item that syncs later. Then only the store can tell that this value
+        is a secret."""
+        wanted, places = list(wanted), _places(view.merged.state)
+        earlier = set(view.report.earlier.values())
+
+        def replaced(secret: Secret) -> bool:
+            address = (secret.item.file, secret.key)
+            stays = address in places.get(secret.name, ())
+            return not stays and any(covers(unit, address) for unit in wanted)
+
+        if not self.store.guest:  # nothing leaves a guest machine
+            found = (s for s in view.report.secrets if s.name not in earlier)
+            self._keep_apart(view, [s for s in found if replaced(s)], places)
+
+    def _keep_apart(
+        self, view: View, secrets: Iterable[Secret], places: Mapping[str, list[Address]]
+    ) -> None:
+        """Other machines can know an older value for the name of a secret. So a pull never writes
+        over a stored value. The new one gets a free name."""
+        stored, earlier = self.secrets.all(), view.report.earlier.values()
+        secrets = [s for s in secrets if stored.get(s.name) != s.value]
+        if not secrets:
+            return
+        trees = (replace(self, private=private).newest() for private in (False, True))
+        taken = _names_in(view.remote.tree, *trees)
+        used: dict[str, str | None] = dict.fromkeys(taken)
+        used |= {s.name: s.value for s in view.report.secrets if s.name not in earlier} | stored
+        for secret in secrets:
+            name = secret.name
+            if name in taken or name in stored:
+                others = (f"{name}_{number}" for number in itertools.count(2))
+                name = next(n for n in others if used.get(n, secret.value) == secret.value)
+            used[name] = secret.value
+            if stored.get(name) != secret.value:
+                # No place has the free name before a push. If another machine uses it, the
+                # value there is a different one.
+                known = places if name == secret.name else {}
+                self._keep(view, replace(secret, name=name), taken, known)
+
+    def _keep(
+        self, view: View, secret: Secret, sent: Collection[str], places: Mapping[str, list[Address]]
+    ) -> None:
+        """Store a value that did not leave this machine. The names of an archive can belong to
+        other secrets in the repository."""
+        if view.archive or secret.name not in sent:
+            self.secrets.wait(secret.name, self.kind, places.get(secret.name, ()))
+        self._store(secret)
 
     def _store(self, secret: Secret) -> None:
         if not self.secrets.put(secret.name, secret.value, secret.purpose):
